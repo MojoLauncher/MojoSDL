@@ -45,6 +45,11 @@ import git.mojo.sdl.input.SDLCursor;
  * MojoSDL bindings class
  */
 public class SDL {
+    static {
+        System.loadLibrary("SDL3");
+        nativeSetupJNI();
+    }
+
     // This function stores the current activity (SDL or not)
     static void setContext(Activity context) {
         if (SDLSubsystem.isSubsystemCompiled(SDL_INIT_AUDIO)) {

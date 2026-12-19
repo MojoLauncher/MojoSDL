@@ -12,7 +12,6 @@ import git.mojo.sdl.hid.HIDDeviceManager;
 import git.mojo.sdl.input.SDLControllerManager;
 
 public class SDLSubsystem {
-
     private static int mInitializedSubsystems = SDL_INIT_EVERYTHING;
     private static int mCompiledSubsystems = SDL_INIT_EVERYTHING;
 
@@ -22,7 +21,6 @@ public class SDLSubsystem {
 
     static public void setupSubsystems(Activity context, int subsystems) {
         SDL.setContext(context);
-        SDL.nativeSetupJNI();
 
         mCompiledSubsystems = SDL.nativeGetCompiledSubsystems();
         mInitializedSubsystems = (subsystems & mCompiledSubsystems);
@@ -44,7 +42,6 @@ public class SDLSubsystem {
     static public void initialize(int subsystems) {
         SDL.setContext(null);
         SDL.setNativeSurface(null);
-        System.loadLibrary("SDL3");
 
         if (isSubsystemCompiled(SDL_INIT_AUDIO)) {
             SDLAudioManager.initialize();
