@@ -27,8 +27,9 @@ import android.view.MotionEvent;
 import android.view.View;
 
 import git.mojo.sdl.SDL;
-import git.mojo.sdl.SDLSensorManager;
-
+import git.mojo.sdl.SDLConstants;
+import git.mojo.sdl.SDLSubsystem;
+import git.mojo.sdl.sensor.SDLSensorManager;
 
 public class SDLControllerManager
 {
@@ -73,7 +74,7 @@ public class SDLControllerManager
             mJoystickHandler = new SDLJoystickHandler();
         }
 
-        if (mHapticHandler == null && SDL.isSubsystemCompiled(SDL.SDL_INIT_HAPTIC)) {
+        if (mHapticHandler == null && SDLSubsystem.isSubsystemCompiled(SDLConstants.SDL_INIT_HAPTIC)) {
             if (Build.VERSION.SDK_INT >= 31 /* Android 12.0 (S) */) {
                 mHapticHandler = new SDLHapticHandler_API31();
             } else if (Build.VERSION.SDK_INT >= 26 /* Android 8.0 (O) */) {
@@ -864,7 +865,7 @@ class SDLGenericMotionListener_API14 implements View.OnGenericMotionListener {
                     case MotionEvent.ACTION_SCROLL:
                         x = event.getAxisValue(MotionEvent.AXIS_HSCROLL, i);
                         y = event.getAxisValue(MotionEvent.AXIS_VSCROLL, i);
-                        SDLActivity.onNativeMouse(0, action, x, y, false);
+                        SDL.onNativeMouse(0, action, x, y, false);
                         consumed = true;
                         break;
 
@@ -872,7 +873,7 @@ class SDLGenericMotionListener_API14 implements View.OnGenericMotionListener {
                         x = getEventX(event, i);
                         y = getEventY(event, i);
 
-                        SDLActivity.onNativeMouse(0, action, x, y, checkRelativeEvent(event));
+                        SDL.onNativeMouse(0, action, x, y, checkRelativeEvent(event));
                         consumed = true;
                         break;
 
@@ -899,7 +900,7 @@ class SDLGenericMotionListener_API14 implements View.OnGenericMotionListener {
                             buttons |= 0x08;
                         }
 
-                        SDLActivity.onNativePen(event.getPointerId(i), getPenDeviceType(event.getDevice()), buttons, action, x, y, p);
+                        SDL.onNativePen(event.getPointerId(i), getPenDeviceType(event.getDevice()), buttons, action, x, y, p);
                         consumed = true;
                         break;
                 }

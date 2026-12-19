@@ -10,7 +10,7 @@ import android.util.Log;
 // This prevents a java.util.ConcurrentModificationException exception on
 // Android 16, specifically on the Samsung Tab S9 Ultra.
 
-class SDLSensorManager
+public class SDLSensorManager
 {
     static private SDLSensorManager mManager = new SDLSensorManager();
 

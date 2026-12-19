@@ -59,7 +59,7 @@ public class SDLSubsystem {
         return (mInitializedSubsystems & subsystem) != 0;
     }
 
-    static boolean isSubsystemCompiled(int subsystem) {
+    public static boolean isSubsystemCompiled(int subsystem) {
         return (mCompiledSubsystems & subsystem) != 0;
     }
 
