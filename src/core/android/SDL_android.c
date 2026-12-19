@@ -642,17 +642,17 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(nativeSetupJNI)(JNIEnv *env, jclass cl
     }
 
     // Register ART side methods
-    register_methods(env, "git/mojo/sdl/SDLActivity", SDLActivity_tab, SDL_arraysize(SDLActivity_tab));
+    register_methods(env, "git/mojo/sdl/SDLA", SDLActivity_tab, SDL_arraysize(SDLActivity_tab));
 #ifndef SDL_VIDEO_DISABLED
-    register_methods(env, "git/mojo/sdl/SDLInputConnection", SDLInputConnection_tab, SDL_arraysize(SDLInputConnection_tab));
+    register_methods(env, "git/mojo/sdl/input/SDLInputConnection", SDLInputConnection_tab, SDL_arraysize(SDLInputConnection_tab));
 #endif
 #ifndef SDL_AUDIO_DISABLED
-    register_methods(env, "git/mojo/sdl/SDLAudioManager", SDLAudioManager_tab, SDL_arraysize(SDLAudioManager_tab));
+    register_methods(env, "git/mojo/sdl/audio/SDLAudioManager", SDLAudioManager_tab, SDL_arraysize(SDLAudioManager_tab));
 #endif
 #ifdef SDL_ANDROID_NEED_CONTROLLER_MANAGER
-    register_methods(env, "git/mojo/sdl/SDLControllerManager", SDLControllerManager_tab, SDL_arraysize(SDLControllerManager_tab));
+    register_methods(env, "git/mojo/sdl/input/SDLControllerManager", SDLControllerManager_tab, SDL_arraysize(SDLControllerManager_tab));
 #endif
-    register_methods(env, "git/mojo/sdl/HIDDeviceManager", HIDDeviceManager_tab, SDL_arraysize(HIDDeviceManager_tab));
+    register_methods(env, "git/mojo/sdl/hid/    HIDDeviceManager", HIDDeviceManager_tab, SDL_arraysize(HIDDeviceManager_tab));
 
     /* Use a mutex to prevent concurrency issues between Java Activity and Native thread code, when using 'Android_Window'.
      * (Eg. Java sending Touch events, while native code is destroying the main SDL_Window. )
