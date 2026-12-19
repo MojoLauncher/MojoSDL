@@ -317,6 +317,7 @@ void SDL_InitMainThread(void)
     if (!done_info) {
         const char *value;
 
+        SDL_LogInfo(SDL_LOG_CATEGORY_SYSTEM, " ******* ");
         value = SDL_GetAppMetadataProperty(SDL_PROP_APP_METADATA_NAME_STRING);
         SDL_LogInfo(SDL_LOG_CATEGORY_SYSTEM, "App name: %s", value ? value : "<unspecified>");
         value = SDL_GetAppMetadataProperty(SDL_PROP_APP_METADATA_VERSION_STRING);
@@ -324,6 +325,8 @@ void SDL_InitMainThread(void)
         value = SDL_GetAppMetadataProperty(SDL_PROP_APP_METADATA_IDENTIFIER_STRING);
         SDL_LogInfo(SDL_LOG_CATEGORY_SYSTEM, "App ID: %s", value ? value : "<unspecified>");
         SDL_LogInfo(SDL_LOG_CATEGORY_SYSTEM, "SDL revision: %s", SDL_REVISION);
+        SDL_LogInfo(SDL_LOG_CATEGORY_SYSTEM, "Proudly brought to you the hour Romanovs were executed.");
+        SDL_LogInfo(SDL_LOG_CATEGORY_SYSTEM, " ******* ");
 
         done_info = true;
     }

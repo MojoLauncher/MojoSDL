@@ -3008,7 +3008,7 @@ ANativeWindow *Android_JNI_WaitForNativeWindow(void)
     jobject s;
 
     if(!SDL_GetAtomicInt(&Android_WindowAvailable)) {
-        SDL_Log("ANativeWindow is not yet available, waiting till it arrives...");
+        SDL_LogInfo(SDL_LOG_CATEGORY_SYSTEM, "ANativeWindow is not yet available, waiting till it arrives...");
         SDL_LockMutex(Android_LifecycleMutex);
         SDL_WaitCondition(Android_WindowCondition, Android_LifecycleMutex);
         SDL_UnlockMutex(Android_LifecycleMutex);
@@ -3020,11 +3020,11 @@ ANativeWindow *Android_JNI_WaitForNativeWindow(void)
         anw = ANativeWindow_fromSurface(env, s);
         if (anw) {
             (*env)->DeleteLocalRef(env, s);
-            SDL_Log("Native window fetched : %p", anw);
+            SDL_LogInfo(SDL_LOG_CATEGORY_SYSTEM, "Native window fetched : %p", anw);
         }
     }
     if(!anw) {
-        SDL_Log("WTF??? Surface was supposed to fetch normally, but it's NULL");
+        SDL_LogError(SDL_LOG_CATEGORY_ERROR, "WTF??? Surface was supposed to fetch normally, but it's NULL");
     }
     return anw;
 }

@@ -427,27 +427,34 @@ void SDL_ResetLogPriorities(void)
             }
 
             switch (i) {
-            case SDL_LOG_CATEGORY_APPLICATION:
-                if (debug) {
-                    SDL_log_priorities[i] = SDL_LOG_PRIORITY_DEBUG;
-                } else {
-                    SDL_log_priorities[i] = SDL_LOG_PRIORITY_INFO;
+                case SDL_LOG_CATEGORY_APPLICATION:
+                    if (debug) {
+                        SDL_log_priorities[i] = SDL_LOG_PRIORITY_DEBUG;
+                    } else {
+                        SDL_log_priorities[i] = SDL_LOG_PRIORITY_INFO;
+                    }
+                    break;
+                case SDL_LOG_CATEGORY_SYSTEM:
+                    if (debug) {
+                        SDL_log_priorities[i] = SDL_LOG_PRIORITY_DEBUG;
+                    } else {
+                        SDL_log_priorities[i] = SDL_LOG_PRIORITY_INFO;
+                    }
+                    break;
+                case SDL_LOG_CATEGORY_ASSERT:
+                    SDL_log_priorities[i] = SDL_LOG_PRIORITY_WARN;
+                    break;
+                case SDL_LOG_CATEGORY_TEST:
+                    SDL_log_priorities[i] = SDL_LOG_PRIORITY_VERBOSE;
+                    break;
+                default:
+                    if (debug) {
+                        SDL_log_priorities[i] = SDL_LOG_PRIORITY_DEBUG;
+                    } else {
+                        SDL_log_priorities[i] = SDL_LOG_PRIORITY_ERROR;
+                    }
+                    break;
                 }
-                break;
-            case SDL_LOG_CATEGORY_ASSERT:
-                SDL_log_priorities[i] = SDL_LOG_PRIORITY_WARN;
-                break;
-            case SDL_LOG_CATEGORY_TEST:
-                SDL_log_priorities[i] = SDL_LOG_PRIORITY_VERBOSE;
-                break;
-            default:
-                if (debug) {
-                    SDL_log_priorities[i] = SDL_LOG_PRIORITY_DEBUG;
-                } else {
-                    SDL_log_priorities[i] = SDL_LOG_PRIORITY_ERROR;
-                }
-                break;
-            }
         }
     }
     SDL_UnlockMutex(SDL_log_lock);

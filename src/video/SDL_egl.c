@@ -364,7 +364,7 @@ static bool SDL_EGL_LoadLibraryInternal(SDL_VideoDevice *_this, const char *egl_
     egl_dll_handle = mojoexec_acq_egl_handle();
     if (egl_dll_handle) {
         opengl_dll_handle = egl_dll_handle; // In mojoexec case egl handle = opengl handle
-        SDL_Log("acquired EGL handle from mojoexec = %p\n", egl_dll_handle);
+        SDL_LogInfo(SDL_LOG_CATEGORY_SYSTEM, "acquired EGL handle from mojoexec = %p\n", egl_dll_handle);
     }
 #endif
 
