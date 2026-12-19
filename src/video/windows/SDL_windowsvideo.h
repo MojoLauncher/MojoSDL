@@ -566,6 +566,7 @@ struct SDL_VideoData
     BOOL (WINAPI *EnableNonClientDpiScaling)( HWND );
     BOOL (WINAPI *AdjustWindowRectExForDpi)( LPRECT, DWORD, BOOL, DWORD, UINT );
     UINT (WINAPI *GetDpiForWindow)( HWND );
+    int (WINAPI *GetSystemMetricsForDpi)( int, UINT );
     BOOL (WINAPI *AreDpiAwarenessContextsEqual)(DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT);
     BOOL (WINAPI *IsValidDpiAwarenessContext)(DPI_AWARENESS_CONTEXT);
     HRESULT (WINAPI *GetDpiForMonitor)( HMONITOR         hmonitor,
@@ -582,6 +583,7 @@ struct SDL_VideoData
 #endif
 
     bool cleared;
+    bool dpi_unaware_context_declared;
 
     bool detect_device_hotplug;
 
@@ -603,14 +605,11 @@ struct SDL_VideoData
 
 #ifndef SDL_DISABLE_WINDOWS_IME
     bool ime_initialized;
-    bool ime_enabled;
     bool ime_available;
     bool ime_internal_composition;
     bool ime_internal_candidates;
-    HWND ime_hwnd_main;
     HWND ime_hwnd_current;
     bool ime_needs_clear_composition;
-    HIMC ime_himc;
 
     WCHAR *ime_composition;
     int ime_composition_length;
@@ -624,7 +623,7 @@ struct SDL_VideoData
     char *ime_candidates[MAX_CANDLIST];
     int ime_candcount;
     DWORD ime_candref;
-    DWORD ime_candsel;
+    int ime_candsel;
     int ime_candlistindexbase;
     bool ime_horizontal_candidates;
 #endif
@@ -632,6 +631,8 @@ struct SDL_VideoData
 #if !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
     COMPOSITIONFORM ime_composition_area;
     CANDIDATEFORM ime_candidate_area;
+    LOGFONTW ime_font;
+    int ime_font_height;
 #endif // !defined(SDL_PLATFORM_XBOXONE) && !defined(SDL_PLATFORM_XBOXSERIES)
 
 #ifndef SDL_DISABLE_WINDOWS_IME

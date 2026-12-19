@@ -54,6 +54,7 @@
 #include <SDL3/SDL_blendmode.h>
 #include <SDL3/SDL_error.h>
 #include <SDL3/SDL_events.h>
+#include <SDL3/SDL_iostream.h>
 #include <SDL3/SDL_pixels.h>
 #include <SDL3/SDL_properties.h>
 #include <SDL3/SDL_rect.h>
@@ -131,11 +132,12 @@ typedef enum SDL_TextureAddressMode
  */
 typedef enum SDL_RendererLogicalPresentation
 {
-    SDL_LOGICAL_PRESENTATION_DISABLED,  /**< There is no logical size in effect */
-    SDL_LOGICAL_PRESENTATION_STRETCH,   /**< The rendered content is stretched to the output resolution */
-    SDL_LOGICAL_PRESENTATION_LETTERBOX, /**< The rendered content is fit to the largest dimension and the other dimension is letterboxed with the clear color */
-    SDL_LOGICAL_PRESENTATION_OVERSCAN,  /**< The rendered content is fit to the smallest dimension and the other dimension extends beyond the output bounds */
-    SDL_LOGICAL_PRESENTATION_INTEGER_SCALE   /**< The rendered content is scaled up by integer multiples to fit the output resolution */
+    SDL_LOGICAL_PRESENTATION_DISABLED,      /**< There is no logical size in effect */
+    SDL_LOGICAL_PRESENTATION_STRETCH,       /**< The rendered content is stretched to the output resolution */
+    SDL_LOGICAL_PRESENTATION_LETTERBOX,     /**< The rendered content is fit to the largest dimension and the other dimension is letterboxed with the clear color */
+    SDL_LOGICAL_PRESENTATION_OVERSCAN,      /**< The rendered content is fit to the smallest dimension and the other dimension extends beyond the output bounds */
+    SDL_LOGICAL_PRESENTATION_INTEGER_SCALE, /**< The rendered content is scaled up by integer multiples to fit the output resolution */
+    SDL_LOGICAL_PRESENTATION_CUSTOM         /**< The rendered content is stretched to a rectangle set with SDL_SetRenderLogicalPresentationRect() (since SDL 3.6.0) */
 } SDL_RendererLogicalPresentation;
 
 /**
@@ -301,19 +303,27 @@ extern SDL_DECLSPEC SDL_Renderer * SDLCALL SDL_CreateRenderer(SDL_Window *window
  *   renderer, optional.
  * - `SDL_PROP_RENDERER_CREATE_GPU_SHADERS_SPIRV_BOOLEAN`: the app is able to
  *   provide SPIR-V shaders to SDL_GPURenderState, optional.
+ * - `SDL_PROP_RENDERER_CREATE_GPU_SHADERS_DXBC_BOOLEAN`: the app is able to
+ *   provide DXBC shaders to SDL_GPURenderState, optional. (since SDL 3.6.0)
  * - `SDL_PROP_RENDERER_CREATE_GPU_SHADERS_DXIL_BOOLEAN`: the app is able to
  *   provide DXIL shaders to SDL_GPURenderState, optional.
  * - `SDL_PROP_RENDERER_CREATE_GPU_SHADERS_MSL_BOOLEAN`: the app is able to
  *   provide MSL shaders to SDL_GPURenderState, optional.
+ * - `SDL_PROP_RENDERER_CREATE_GPU_SHADERS_METALLIB_BOOLEAN`: the app is able
+ *   to provide metallib shaders to SDL_GPURenderState, optional. (since SDL
+ *   3.6.0)
+ * - `SDL_PROP_RENDERER_CREATE_GPU_SHADERS_PRIVATE_BOOLEAN`: the app is able
+ *   to provide shaders for an NDA'd platform to SDL_GPURenderState, optional.
+ *   (since SDL 3.6.0)
  *
  * With the metal renderer:
  *
  * - `SDL_PROP_RENDERER_CREATE_METAL_DEVICE_POINTER`: the MTLDevice to use
- *   with the renderer, optional.
+ *   with the renderer, optional. (since SDL 3.6.0)
  * - `SDL_PROP_RENDERER_CREATE_METAL_COMMAND_QUEUE_POINTER`: the
  *   MTLCommandQueue to use with the renderer, optional. If you set this
  *   property it will implicitly set (and override)
- *   `SDL_PROP_RENDERER_CREATE_METAL_DEVICE_POINTER`.
+ *   `SDL_PROP_RENDERER_CREATE_METAL_DEVICE_POINTER`. (since SDL 3.6.0)
  *
  * With the vulkan renderer:
  *
@@ -353,8 +363,11 @@ extern SDL_DECLSPEC SDL_Renderer * SDLCALL SDL_CreateRendererWithProperties(SDL_
 #define SDL_PROP_RENDERER_CREATE_PRESENT_VSYNC_NUMBER                       "SDL.renderer.create.present_vsync"
 #define SDL_PROP_RENDERER_CREATE_GPU_DEVICE_POINTER                         "SDL.renderer.create.gpu.device"
 #define SDL_PROP_RENDERER_CREATE_GPU_SHADERS_SPIRV_BOOLEAN                  "SDL.renderer.create.gpu.shaders_spirv"
+#define SDL_PROP_RENDERER_CREATE_GPU_SHADERS_DXBC_BOOLEAN                   "SDL.renderer.create.gpu.shaders_dxbc"
 #define SDL_PROP_RENDERER_CREATE_GPU_SHADERS_DXIL_BOOLEAN                   "SDL.renderer.create.gpu.shaders_dxil"
 #define SDL_PROP_RENDERER_CREATE_GPU_SHADERS_MSL_BOOLEAN                    "SDL.renderer.create.gpu.shaders_msl"
+#define SDL_PROP_RENDERER_CREATE_GPU_SHADERS_METALLIB_BOOLEAN               "SDL.renderer.create.gpu.shaders_metallib"
+#define SDL_PROP_RENDERER_CREATE_GPU_SHADERS_PRIVATE_BOOLEAN                "SDL.renderer.create.gpu.shaders_private"
 #define SDL_PROP_RENDERER_CREATE_METAL_DEVICE_POINTER                       "SDL.renderer.create.metal.device"
 #define SDL_PROP_RENDERER_CREATE_METAL_COMMAND_QUEUE_POINTER                "SDL.renderer.create.metal.command_queue"
 #define SDL_PROP_RENDERER_CREATE_VULKAN_INSTANCE_POINTER                    "SDL.renderer.create.vulkan.instance"
@@ -419,8 +432,7 @@ extern SDL_DECLSPEC SDL_GPUDevice * SDLCALL SDL_GetGPURendererDevice(SDL_Rendere
  * create a software renderer, but they are intended to be used with an
  * SDL_Window as the final destination and not an SDL_Surface.
  *
- * \param surface the SDL_Surface structure representing the surface where
- *                rendering is done.
+ * \param surface the surface where rendering is done, may be NULL.
  * \returns a valid rendering context or NULL if there was an error; call
  *          SDL_GetError() for more information.
  *
@@ -429,8 +441,44 @@ extern SDL_DECLSPEC SDL_GPUDevice * SDLCALL SDL_GetGPURendererDevice(SDL_Rendere
  * \since This function is available since SDL 3.2.0.
  *
  * \sa SDL_DestroyRenderer
+ * \sa SDL_SetSoftwareRendererSurface
+ * \sa SDL_SetSoftwareRendererWindow
  */
 extern SDL_DECLSPEC SDL_Renderer * SDLCALL SDL_CreateSoftwareRenderer(SDL_Surface *surface);
+
+/**
+ * Associate a software renderer with a window.
+ *
+ * \param renderer the rendering context.
+ * \param window the window where rendering is displayed.
+ * \returns true on success or false on failure; call SDL_GetError() for more
+ *          information.
+ *
+ * \threadsafety This function should be called on the thread that created the
+ *               renderer.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_CreateSoftwareRenderer
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_SetSoftwareRendererWindow(SDL_Renderer *renderer, SDL_Window *window);
+
+/**
+ * Associate a software renderer with a surface.
+ *
+ * \param renderer the rendering context.
+ * \param surface the surface where rendering is done.
+ * \returns true on success or false on failure; call SDL_GetError() for more
+ *          information.
+ *
+ * \threadsafety This function should be called on the thread that created the
+ *               renderer.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_CreateSoftwareRenderer
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_SetSoftwareRendererSurface(SDL_Renderer *renderer, SDL_Surface *surface);
 
 /**
  * Get the renderer associated with a window.
@@ -496,17 +544,18 @@ extern SDL_DECLSPEC const char * SDLCALL SDL_GetRendererName(SDL_Renderer *rende
  *   describing the colorspace for output to the display, defaults to
  *   SDL_COLORSPACE_SRGB.
  * - `SDL_PROP_RENDERER_HDR_ENABLED_BOOLEAN`: true if the output colorspace is
- *   SDL_COLORSPACE_SRGB_LINEAR and the renderer is showing on a display with
- *   HDR enabled. This property can change dynamically when
- *   SDL_EVENT_WINDOW_HDR_STATE_CHANGED is sent.
- * - `SDL_PROP_RENDERER_SDR_WHITE_POINT_FLOAT`: the value of SDR white in the
- *   SDL_COLORSPACE_SRGB_LINEAR colorspace. When HDR is enabled, this value is
- *   automatically multiplied into the color scale. This property can change
- *   dynamically when SDL_EVENT_WINDOW_HDR_STATE_CHANGED is sent.
- * - `SDL_PROP_RENDERER_HDR_HEADROOM_FLOAT`: the additional high dynamic range
- *   that can be displayed, in terms of the SDR white point. When HDR is not
- *   enabled, this will be 1.0. This property can change dynamically when
- *   SDL_EVENT_WINDOW_HDR_STATE_CHANGED is sent.
+ *   SDL_COLORSPACE_SRGB_LINEAR or SDL_COLORSPACE_HDR10 and the renderer has
+ *   HDR headroom. This property can change dynamically when
+ *   SDL_EVENT_WINDOW_HDR_STATE_CHANGED is sent or the HDR headroom is
+ *   adjusted with SDL_SetRenderHDRHeadroom().
+ * - `SDL_PROP_RENDERER_SDR_WHITE_POINT_FLOAT`: the scale factor being applied
+ *   to color values so that 1.0 is displayed as SDR white. This property can
+ *   change dynamically when SDL_EVENT_WINDOW_HDR_STATE_CHANGED is sent.
+ * - `SDL_PROP_RENDERER_HDR_HEADROOM_FLOAT`: the maximum brightness that can
+ *   be displayed, as a multiple of SDR white. When HDR is not enabled or
+ *   there is no additional headroom, this will be 1.0. This property can
+ *   change dynamically when SDL_EVENT_WINDOW_HDR_STATE_CHANGED is sent or the
+ *   value is set with SDL_SetRenderHDRHeadroom().
  *
  * With the direct3d renderer:
  *
@@ -532,11 +581,11 @@ extern SDL_DECLSPEC const char * SDLCALL SDL_GetRendererName(SDL_Renderer *rende
  * With the metal renderer:
  *
  * - `SDL_PROP_RENDERER_METAL_DEVICE_POINTER`: the MTLDevice associated with
- *   the renderer
+ *   the renderer (since SDL 3.6.0)
  * - `SDL_PROP_RENDERER_METAL_COMMAND_QUEUE_POINTER`: the MTLCommandQueue
  *   associated with the renderer. Work submitted on this queue will be
  *   ordered relative to other rendering. SDL_FlushRenderer() can be used to
- *   guarantee the current rendering has been submitted.
+ *   guarantee the current rendering has been submitted. (since SDL 3.6.0)
  *
  * With the vulkan renderer:
  *
@@ -706,8 +755,8 @@ extern SDL_DECLSPEC SDL_Texture * SDLCALL SDL_CreateTextureFromSurface(SDL_Rende
  * - `SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER`: an SDL_Colorspace value
  *   describing the texture colorspace, defaults to SDL_COLORSPACE_SRGB_LINEAR
  *   for floating point textures, SDL_COLORSPACE_HDR10 for 10-bit textures,
- *   SDL_COLORSPACE_SRGB for other RGB textures and SDL_COLORSPACE_JPEG for
- *   YUV textures.
+ *   SDL_COLORSPACE_SRGB for other RGB textures and
+ *   SDL_COLORSPACE_BT601_LIMITED for YUV textures.
  * - `SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER`: one of the enumerated values in
  *   SDL_PixelFormat, defaults to the best RGBA format for the renderer
  * - `SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER`: one of the enumerated values in
@@ -721,15 +770,15 @@ extern SDL_DECLSPEC SDL_Texture * SDLCALL SDL_CreateTextureFromSurface(SDL_Rende
  *   SDL_SetTexturePalette()
  * - `SDL_PROP_TEXTURE_CREATE_SDR_WHITE_POINT_FLOAT`: for HDR10 and floating
  *   point textures, this defines the value of 100% diffuse white, with higher
- *   values being displayed in the High Dynamic Range headroom. This defaults
- *   to 100 for HDR10 textures and 1.0 for floating point textures.
+ *   values being displayed in the High Dynamic Range headroom. For HDR10
+ *   textures this is in nits and defaults to 203. For floating point textures
+ *   this is a linear value and defaults to 1.0.
  * - `SDL_PROP_TEXTURE_CREATE_HDR_HEADROOM_FLOAT`: for HDR10 and floating
  *   point textures, this defines the maximum dynamic range used by the
- *   content, in terms of the SDR white point. This would be equivalent to
- *   maxCLL / SDL_PROP_TEXTURE_CREATE_SDR_WHITE_POINT_FLOAT for HDR10 content.
- *   If this is defined, any values outside the range supported by the display
- *   will be scaled into the available HDR headroom, otherwise they are
- *   clipped.
+ *   content, as a multiple of the SDR white point. This would be equivalent
+ *   to maxCLL / SDL_PROP_TEXTURE_CREATE_SDR_WHITE_POINT_FLOAT for HDR10
+ *   content. If this is defined and larger than the output HDR headroom, the
+ *   content will be tone mapped to fit.
  *
  * With the direct3d11 renderer:
  *
@@ -760,17 +809,19 @@ extern SDL_DECLSPEC SDL_Texture * SDLCALL SDL_CreateTextureFromSurface(SDL_Rende
  *   existing pixel buffer.
  * - `SDL_PROP_TEXTURE_CREATE_METAL_TEXTURE_POINTER`: the MTLTexture
  *   associated with the texture, if you want to wrap an existing texture.
+ *   (since SDL 3.6.0)
  * - `SDL_PROP_TEXTURE_CREATE_METAL_TEXTURE_UV_POINTER`: the MTLTexture
  *   associated with the UV plane of an NV12 texture, if you want to wrap an
- *   existing texture.
+ *   existing texture. (since SDL 3.6.0)
  * - `SDL_PROP_TEXTURE_CREATE_METAL_TEXTURE_U_POINTER`: the MTLTexture
  *   associated with the U plane of a YUV texture, if you want to wrap an
- *   existing texture.
+ *   existing texture. (since SDL 3.6.0)
  * - `SDL_PROP_TEXTURE_CREATE_METAL_TEXTURE_V_POINTER`: the MTLTexture
  *   associated with the V plane of a YUV texture, if you want to wrap an
- *   existing texture.
+ *   existing texture. (since SDL 3.6.0)
  * - `SDL_PROP_TEXTURE_CREATE_METAL_TEXTURE_USAGE_NUMBER`: any additional
- *   MTLTextureUsage that this texture should have, defaults to 0.
+ *   MTLTextureUsage that this texture should have, defaults to 0. (since SDL
+ *   3.6.0)
  *
  * With the opengl renderer:
  *
@@ -804,19 +855,22 @@ extern SDL_DECLSPEC SDL_Texture * SDLCALL SDL_CreateTextureFromSurface(SDL_Rende
  *
  * - `SDL_PROP_TEXTURE_CREATE_VULKAN_TEXTURE_NUMBER`: the VkImage associated
  *   with the texture, if you want to wrap an existing texture. For NV12 style
- *   textures this is the single two plane VkImage holding both the Y and UV
+ *   textures this can be a single two plane VkImage holding both the Y and UV
  *   planes, and for YUV style textures it is the VkImage holding the Y plane.
+ * - `SDL_PROP_TEXTURE_CREATE_VULKAN_TEXTURE_UV_NUMBER`: the VkImage
+ *   associated with the UV plane of an NV12 texture, if you want to wrap an
+ *   existing texture. (since SDL 3.6.0)
  * - `SDL_PROP_TEXTURE_CREATE_VULKAN_TEXTURE_U_NUMBER`: the VkImage associated
  *   with the U plane of a YUV texture, if you want to wrap an existing
- *   texture.
+ *   texture. (since SDL 3.6.0)
  * - `SDL_PROP_TEXTURE_CREATE_VULKAN_TEXTURE_V_NUMBER`: the VkImage associated
  *   with the V plane of a YUV texture, if you want to wrap an existing
- *   texture.
+ *   texture. (since SDL 3.6.0)
  * - `SDL_PROP_TEXTURE_CREATE_VULKAN_LAYOUT_NUMBER`: the VkImageLayout for the
  *   VkImage, defaults to VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL.
  * - `SDL_PROP_TEXTURE_CREATE_VULKAN_USAGE_NUMBER`: additional VK_IMAGE_USAGE
  *   bits that should be used when creating the texture. VkImage, defaults to
- *   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL.
+ *   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL. (since SDL 3.6.0)
  * - `SDL_PROP_TEXTURE_CREATE_VULKAN_ANDROID_HARDWARE_BUFFER_POINTER`: the
  *   AHardwareBuffer to sample from, if you want to use an existing Android
  *   hardware buffer as the texture. You must use SDL_PIXELFORMAT_EXTERNAL_OES
@@ -824,7 +878,7 @@ extern SDL_DECLSPEC SDL_Texture * SDLCALL SDL_CreateTextureFromSurface(SDL_Rende
  *   as a render target. If the Android buffer contents change, you must
  *   recreate the texture to pick up the changes. The texture holds a
  *   reference to the buffer, so you can release your own reference once the
- *   texture has been created.
+ *   texture has been created. (since SDL 3.6.0)
  *
  * With the GPU renderer:
  *
@@ -888,6 +942,7 @@ extern SDL_DECLSPEC SDL_Texture * SDLCALL SDL_CreateTextureWithProperties(SDL_Re
 #define SDL_PROP_TEXTURE_CREATE_OPENGLES2_TEXTURE_V_NUMBER      "SDL.texture.create.opengles2.texture_v"
 #define SDL_PROP_TEXTURE_CREATE_VULKAN_TEXTURE_NUMBER           "SDL.texture.create.vulkan.texture"
 #define SDL_PROP_TEXTURE_CREATE_VULKAN_TEXTURE_U_NUMBER         "SDL.texture.create.vulkan.texture_u"
+#define SDL_PROP_TEXTURE_CREATE_VULKAN_TEXTURE_UV_NUMBER        "SDL.texture.create.vulkan.texture_uv"
 #define SDL_PROP_TEXTURE_CREATE_VULKAN_TEXTURE_V_NUMBER         "SDL.texture.create.vulkan.texture_v"
 #define SDL_PROP_TEXTURE_CREATE_VULKAN_LAYOUT_NUMBER            "SDL.texture.create.vulkan.layout"
 #define SDL_PROP_TEXTURE_CREATE_VULKAN_USAGE_NUMBER             "SDL.texture.create.vulkan.usage"
@@ -912,15 +967,15 @@ extern SDL_DECLSPEC SDL_Texture * SDLCALL SDL_CreateTextureWithProperties(SDL_Re
  * - `SDL_PROP_TEXTURE_HEIGHT_NUMBER`: the height of the texture in pixels.
  * - `SDL_PROP_TEXTURE_SDR_WHITE_POINT_FLOAT`: for HDR10 and floating point
  *   textures, this defines the value of 100% diffuse white, with higher
- *   values being displayed in the High Dynamic Range headroom. This defaults
- *   to 100 for HDR10 textures and 1.0 for other textures.
+ *   values being displayed in the High Dynamic Range headroom. For HDR10
+ *   textures this is in nits and defaults to 203. For floating point textures
+ *   this is a linear value and defaults to 1.0.
  * - `SDL_PROP_TEXTURE_HDR_HEADROOM_FLOAT`: for HDR10 and floating point
- *   textures, this defines the maximum dynamic range used by the content, in
- *   terms of the SDR white point. If this is defined, any values outside the
- *   range supported by the display will be scaled into the available HDR
- *   headroom, otherwise they are clipped. This defaults to 1.0 for SDR
- *   textures, 4.0 for HDR10 textures, and no default for floating point
- *   textures.
+ *   textures, this defines the maximum dynamic range used by the content, as
+ *   a multiple of the SDR white point. If this is defined and larger than the
+ *   output HDR headroom, the content will be tone mapped to fit. This
+ *   defaults to 1.0 for SDR textures, and there is no default (and no tone
+ *   mapping) for floating point and HDR10 textures.
  *
  * With the direct3d11 renderer:
  *
@@ -943,13 +998,13 @@ extern SDL_DECLSPEC SDL_Texture * SDLCALL SDL_CreateTextureWithProperties(SDL_Re
  * With the metal renderer:
  *
  * - `SDL_PROP_TEXTURE_METAL_TEXTURE_POINTER`: the MTLTexture associated with
- *   the texture
+ *   the texture (since SDL 3.6.0)
  * - `SDL_PROP_TEXTURE_METAL_TEXTURE_UV_POINTER`: the MTLTexture associated
- *   with the UV plane of an NV12 texture
+ *   with the UV plane of an NV12 texture (since SDL 3.6.0)
  * - `SDL_PROP_TEXTURE_METAL_TEXTURE_U_POINTER`: the MTLTexture associated
- *   with the U plane of a YUV texture style texture
+ *   with the U plane of a YUV texture style texture (since SDL 3.6.0)
  * - `SDL_PROP_TEXTURE_METAL_TEXTURE_V_POINTER`: the MTLTexture associated
- *   with the V plane of a YUV texture
+ *   with the V plane of a YUV texture (since SDL 3.6.0)
  *
  * With the vulkan renderer:
  *
@@ -957,10 +1012,13 @@ extern SDL_DECLSPEC SDL_Texture * SDLCALL SDL_CreateTextureWithProperties(SDL_Re
  *   texture. For NV12 style textures this is the single two plane VkImage
  *   holding both the Y and UV planes, and for YUV style textures it is the
  *   VkImage holding the Y plane.
+ * - `SDL_PROP_TEXTURE_VULKAN_TEXTURE_UV_NUMBER`: the VkImage associated with
+ *   the UV plane of an NV12 texture, if it was created with separate planes.
+ *   (since SDL 3.6.0)
  * - `SDL_PROP_TEXTURE_VULKAN_TEXTURE_U_NUMBER`: the VkImage associated with
- *   the U plane of a YUV texture
+ *   the U plane of a YUV texture (since SDL 3.6.0)
  * - `SDL_PROP_TEXTURE_VULKAN_TEXTURE_V_NUMBER`: the VkImage associated with
- *   the V plane of a YUV texture
+ *   the V plane of a YUV texture (since SDL 3.6.0)
  *
  * With the opengl renderer:
  *
@@ -1043,6 +1101,7 @@ extern SDL_DECLSPEC SDL_PropertiesID SDLCALL SDL_GetTextureProperties(SDL_Textur
 #define SDL_PROP_TEXTURE_OPENGLES2_TEXTURE_V_NUMBER         "SDL.texture.opengles2.texture_v"
 #define SDL_PROP_TEXTURE_OPENGLES2_TEXTURE_TARGET_NUMBER    "SDL.texture.opengles2.target"
 #define SDL_PROP_TEXTURE_VULKAN_TEXTURE_NUMBER              "SDL.texture.vulkan.texture"
+#define SDL_PROP_TEXTURE_VULKAN_TEXTURE_UV_NUMBER           "SDL.texture.vulkan.texture_uv"
 #define SDL_PROP_TEXTURE_VULKAN_TEXTURE_U_NUMBER            "SDL.texture.vulkan.texture_u"
 #define SDL_PROP_TEXTURE_VULKAN_TEXTURE_V_NUMBER            "SDL.texture.vulkan.texture_v"
 #define SDL_PROP_TEXTURE_GPU_TEXTURE_POINTER                "SDL.texture.gpu.texture"
@@ -1642,6 +1701,11 @@ extern SDL_DECLSPEC SDL_Texture * SDLCALL SDL_GetRenderTarget(SDL_Renderer *rend
  * specific dimensions but to make fonts look sharp, the app turns off logical
  * presentation while drawing text, for example.
  *
+ * If you set the mode to SDL_LOGICAL_PRESENTATION_CUSTOM, you should also set
+ * the rectangle with SDL_SetRenderLogicalPresentationRect(). Setting this
+ * mode without setting a rectangle is equivalent to
+ * SDL_LOGICAL_PRESENTATION_STRETCH.
+ *
  * You can convert coordinates in an event into rendering coordinates using
  * SDL_ConvertEventToRenderCoordinates().
  *
@@ -1659,6 +1723,7 @@ extern SDL_DECLSPEC SDL_Texture * SDLCALL SDL_GetRenderTarget(SDL_Renderer *rend
  * \sa SDL_ConvertEventToRenderCoordinates
  * \sa SDL_GetRenderLogicalPresentation
  * \sa SDL_GetRenderLogicalPresentationRect
+ * \sa SDL_SetRenderLogicalPresentationRect
  */
 extern SDL_DECLSPEC bool SDLCALL SDL_SetRenderLogicalPresentation(SDL_Renderer *renderer, int w, int h, SDL_RendererLogicalPresentation mode);
 
@@ -1688,10 +1753,40 @@ extern SDL_DECLSPEC bool SDLCALL SDL_SetRenderLogicalPresentation(SDL_Renderer *
 extern SDL_DECLSPEC bool SDLCALL SDL_GetRenderLogicalPresentation(SDL_Renderer *renderer, int *w, int *h, SDL_RendererLogicalPresentation *mode);
 
 /**
+ * Set the final presentation rectangle for rendering.
+ *
+ * This function sets the rectangle used when the logical presentation mode is
+ * SDL_LOGICAL_PRESENTATION_CUSTOM.
+ *
+ * The logical size is scaled to fit the rectangle, so if the rectangle has a
+ * different aspect ratio than the logical size, the output will be stretched.
+ * The rectangle is in pixels and may extend past the edges of the output.
+ *
+ * Each render target has its own logical presentation state. This function
+ * sets the rectangle for the current render target.
+ *
+ * \param renderer the rendering context.
+ * \param rect the presentation rectangle, in pixels, or NULL to stretch to
+ *             the full output size.
+ * \returns true on success or false on failure; call SDL_GetError() for more
+ *          information.
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_GetRenderLogicalPresentationRect
+ * \sa SDL_SetRenderLogicalPresentation
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_SetRenderLogicalPresentationRect(SDL_Renderer *renderer, const SDL_FRect *rect);
+
+/**
  * Get the final presentation rectangle for rendering.
  *
- * This function returns the calculated rectangle used for logical
- * presentation, based on the presentation mode and output size. If logical
+ * This function returns the rectangle used for logical presentation. For
+ * custom presentation this will return the rectangle set with
+ * SDL_SetRenderLogicalPresentationRect(), otherwise it will return a
+ * rectangle based on the presentation mode and output size. If logical
  * presentation is disabled, it will fill the rectangle with the output size,
  * in pixels.
  *
@@ -1709,6 +1804,7 @@ extern SDL_DECLSPEC bool SDLCALL SDL_GetRenderLogicalPresentation(SDL_Renderer *
  * \since This function is available since SDL 3.2.0.
  *
  * \sa SDL_SetRenderLogicalPresentation
+ * \sa SDL_SetRenderLogicalPresentationRect
  */
 extern SDL_DECLSPEC bool SDLCALL SDL_GetRenderLogicalPresentationRect(SDL_Renderer *renderer, SDL_FRect *rect);
 
@@ -2239,6 +2335,46 @@ extern SDL_DECLSPEC bool SDLCALL SDL_SetRenderColorScale(SDL_Renderer *renderer,
  * \sa SDL_SetRenderColorScale
  */
 extern SDL_DECLSPEC bool SDLCALL SDL_GetRenderColorScale(SDL_Renderer *renderer, float *scale);
+
+/**
+ * Set the HDR headroom for render output.
+ *
+ * The HDR headroom is used to set the HDR metadata for HDR10 output and for
+ * tone mapping textures that are set to a higher headroom.
+ *
+ * By default the HDR headroom comes from the window associated with the
+ * renderer, but this function allows you to override that and set a specific
+ * value.
+ *
+ * \param renderer the rendering context.
+ * \param headroom the HDR headroom to use, or 0 to use the window headroom.
+ * \returns true on success or false on failure; call SDL_GetError() for more
+ *          information.
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_GetRenderHDRHeadroom
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_SetRenderHDRHeadroom(SDL_Renderer *renderer, float headroom);
+
+/**
+ * Get the HDR headroom used for render output.
+ *
+ * \param renderer the rendering context.
+ * \param headroom a pointer filled in with the HDR headroom being used for
+ *                 rendering.
+ * \returns true on success or false on failure; call SDL_GetError() for more
+ *          information.
+ *
+ * \threadsafety This function should only be called on the main thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_SetRenderHDRHeadroom
+ */
+extern SDL_DECLSPEC bool SDLCALL SDL_GetRenderHDRHeadroom(SDL_Renderer *renderer, float *headroom);
 
 /**
  * Set the blend mode used for drawing operations.
@@ -3106,6 +3242,59 @@ extern SDL_DECLSPEC bool SDLCALL SDL_SetDefaultTextureScaleMode(SDL_Renderer *re
  * \sa SDL_SetDefaultTextureScaleMode
  */
 extern SDL_DECLSPEC bool SDLCALL SDL_GetDefaultTextureScaleMode(SDL_Renderer *renderer, SDL_ScaleMode *scale_mode);
+
+/**
+ * Load a BMP, PNG or JPEG image from a seekable SDL data stream.
+ *
+ * This is designed as a convenience function for loading images from trusted
+ * sources. Crashes or other issues with invalid content should not be
+ * considered security issues. If you want to load arbitrary images you should
+ * use an image loading library designed with security in mind.
+ *
+ * The new texture should be freed with SDL_DestroyTexture(). Not doing so
+ * will result in a memory leak.
+ *
+ * \param renderer the renderer to use.
+ * \param src the data stream for the texture.
+ * \param closeio if true, calls SDL_CloseIO() on `src` before returning, even
+ *                in the case of an error.
+ * \returns a pointer to a new SDL_Texture structure or NULL on failure; call
+ *          SDL_GetError() for more information.
+ *
+ * \threadsafety It is safe to call this function from any thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_DestroyTexture
+ * \sa SDL_LoadTexture
+ */
+extern SDL_DECLSPEC SDL_Texture * SDLCALL SDL_LoadTexture_IO(SDL_Renderer *renderer, SDL_IOStream *src, bool closeio);
+
+/**
+ * Load a BMP, PNG or JPEG image from a file.
+ *
+ * This is designed as a convenience function for loading images from trusted
+ * sources. Crashes or other issues with invalid content should not be
+ * considered security issues. If you want to load arbitrary images you should
+ * use an image loading library designed with security in mind.
+ *
+ * The new texture should be freed with SDL_DestroyTexture(). Not doing so
+ * will result in a memory leak.
+ *
+ * \param renderer the renderer to use.
+ * \param file the file to load.
+ * \returns a pointer to a new SDL_Texture structure or NULL on failure; call
+ *          SDL_GetError() for more information.
+ *
+ * \threadsafety It is safe to call this function from any thread.
+ *
+ * \since This function is available since SDL 3.6.0.
+ *
+ * \sa SDL_DestroyTexture
+ * \sa SDL_LoadTexture_IO
+ */
+extern SDL_DECLSPEC SDL_Texture * SDLCALL SDL_LoadTexture(SDL_Renderer *renderer, const char *file);
+
 
 /**
  * A structure specifying the parameters of a GPU render state.

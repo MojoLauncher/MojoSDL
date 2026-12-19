@@ -23,6 +23,8 @@
 #ifdef SDL_VIDEO_DRIVER_UIKIT
 
 #include "SDL_uikitmodes.h"
+#include "SDL_uikitvideo.h"
+#include "SDL_uikitviewcontroller.h"
 
 #include "../../events/SDL_events_c.h"
 
@@ -86,6 +88,17 @@
 + (void)screenConnected:(NSNotification *)notification
 {
     UIScreen *uiscreen = [notification object];
+#ifndef SDL_PLATFORM_TVOS
+    if (@available(iOS 13.0, *)) {
+        // External displays report a brightness of -1
+        if (UIKit_HasExternalDisplayAccessory() &&
+            uiscreen.brightness < 0.0f && !UIKit_GetWindowSceneForScreen(uiscreen)) {
+            // Windows can only be put on an external display through our external display scene,
+            // so the display is added once that scene connects
+            return;
+        }
+    }
+#endif
     UIKit_AddDisplay(uiscreen, true);
 }
 
@@ -230,10 +243,14 @@ bool UIKit_AddDisplay(UIScreen *uiscreen, bool send_event)
         display.natural_orientation = SDL_ORIENTATION_PORTRAIT;
     } else
 #endif
-    if (UIKit_IsDisplayLandscape(uiscreen)) {
-        display.natural_orientation = SDL_ORIENTATION_LANDSCAPE;
-    } else {
-        display.natural_orientation = SDL_ORIENTATION_PORTRAIT;
+    {
+        // nativeBounds is in the screen's native orientation
+        CGSize nativesize = uiscreen.nativeBounds.size;
+        if (nativesize.width > nativesize.height) {
+            display.natural_orientation = SDL_ORIENTATION_LANDSCAPE;
+        } else {
+            display.natural_orientation = SDL_ORIENTATION_PORTRAIT;
+        }
     }
     display.desktop_mode = mode;
 
@@ -327,19 +344,57 @@ void UIKit_DelDisplay(UIScreen *uiscreen, bool send_event)
     }
 }
 
+bool UIKit_IsInternalScreen(UIScreen *uiscreen)
+{
+    if (uiscreen == [UIScreen mainScreen]) {
+        return true;
+    }
+    if (@available(iOS 13.0, tvOS 13.0, *)) {
+        // This might be another screen built into the device, e.g. on iPhone Duo
+        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+            if ([scene isKindOfClass:[UIWindowScene class]] &&
+                ((UIWindowScene *)scene).screen == uiscreen &&
+                [scene.session.role isEqualToString:UIWindowSceneSessionRoleApplication]) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 bool UIKit_IsDisplayLandscape(UIScreen *uiscreen)
 {
 #ifndef SDL_PLATFORM_TVOS
     if (uiscreen == [UIScreen mainScreen]) {
-        return UIInterfaceOrientationIsLandscape(UIKit_GetInterfaceOrientation());
-    } else
+        UIInterfaceOrientation orientation = UIKit_GetInterfaceOrientation();
+        if (orientation != UIInterfaceOrientationUnknown) {
+            return UIInterfaceOrientationIsLandscape(orientation);
+        }
+    }
 #endif // !SDL_PLATFORM_TVOS
     {
         CGSize size = uiscreen.bounds.size;
         return (size.width > size.height);
     }
 }
-#endif
+
+SDL_VideoDisplay *UIKit_GetVideoDisplayForScreen(UIScreen *uiscreen)
+{
+    SDL_VideoDevice *_this = SDL_GetVideoDevice();
+    if (_this && uiscreen) {
+        for (int i = 0; i < _this->num_displays; ++i) {
+            SDL_VideoDisplay *display = _this->displays[i];
+            SDL_UIKitDisplayData *data = (__bridge SDL_UIKitDisplayData *)display->internal;
+            if (data && data.uiscreen == uiscreen) {
+                return display;
+            }
+        }
+    }
+    return NULL;
+}
+
+#endif // !SDL_PLATFORM_VISIONOS
+
 bool UIKit_InitModes(SDL_VideoDevice *_this)
 {
     @autoreleasepool {
@@ -372,7 +427,7 @@ bool UIKit_GetDisplayModes(SDL_VideoDevice *_this, SDL_VideoDisplay *display)
         SDL_UIKitDisplayData *data = (__bridge SDL_UIKitDisplayData *)display->internal;
 
         bool isLandscape = UIKit_IsDisplayLandscape(data.uiscreen);
-        bool addRotation = (data.uiscreen == [UIScreen mainScreen]);
+        bool addRotation = UIKit_IsInternalScreen(data.uiscreen);
         NSArray *availableModes = nil;
 
 #ifdef SDL_PLATFORM_TVOS
@@ -412,7 +467,7 @@ bool UIKit_SetDisplayMode(SDL_VideoDevice *_this, SDL_VideoDisplay *display, SDL
         [data.uiscreen setCurrentMode:modedata.uiscreenmode];
 #endif
 
-        if (data.uiscreen == [UIScreen mainScreen]) {
+        if (UIKit_IsInternalScreen(data.uiscreen)) {
             /* [UIApplication setStatusBarOrientation:] no longer works reliably
              * in recent iOS versions, so we can't rotate the screen when setting
              * the display mode. */
@@ -485,8 +540,26 @@ void UIKit_QuitModes(SDL_VideoDevice *_this)
 #if !defined(SDL_PLATFORM_TVOS) && !defined(SDL_PLATFORM_VISIONOS)
 void SDL_OnApplicationDidChangeStatusBarOrientation(void)
 {
-    BOOL isLandscape = UIInterfaceOrientationIsLandscape(UIKit_GetInterfaceOrientation());
-    SDL_VideoDisplay *display = SDL_GetVideoDisplay(SDL_GetPrimaryDisplay());
+    UIInterfaceOrientation interface_orientation = UIKit_GetInterfaceOrientation();
+    if (interface_orientation == UIInterfaceOrientationUnknown) {
+        // We'll get another notification once the orientation is known
+        return;
+    }
+
+    BOOL isLandscape = UIInterfaceOrientationIsLandscape(interface_orientation);
+
+    // The interface orientation belongs to the display the application scene is on,
+    // which isn't always the main screen on devices with more than one built-in display
+    SDL_VideoDisplay *display = NULL;
+    if (@available(iOS 13.0, *)) {
+        UIWindowScene *scene = UIKit_GetActiveWindowScene();
+        if (scene) {
+            display = UIKit_GetVideoDisplayForScreen(scene.screen);
+        }
+    }
+    if (!display) {
+        display = SDL_GetVideoDisplay(SDL_GetPrimaryDisplay());
+    }
 
     if (display) {
         SDL_DisplayMode *mode = &display->desktop_mode;
@@ -519,7 +592,7 @@ void SDL_OnApplicationDidChangeStatusBarOrientation(void)
             }
         }
 
-        switch (UIKit_GetInterfaceOrientation()) {
+        switch (interface_orientation) {
         case UIInterfaceOrientationPortrait:
             orientation = SDL_ORIENTATION_PORTRAIT;
             break;

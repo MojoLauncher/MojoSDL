@@ -342,6 +342,30 @@ static UIImage *SDL_LoadLaunchImageNamed(NSString *name, int screenh)
 @end // SDLLaunchScreenController
 
 
+// Whether we've started the application main function, which should only happen once
+static bool SDL_main_started;
+
+// Return whether a scene is for an external display, which shouldn't run the application
+static bool UIKit_IsExternalDisplayScene(UIScene *scene) API_AVAILABLE(ios(13.0), tvos(13.0));
+static bool UIKit_IsExternalDisplayScene(UIScene *scene)
+{
+#if !defined(SDL_PLATFORM_TVOS) && !defined(SDL_PLATFORM_VISIONOS)
+    NSString *role = scene.session.role;
+    if (@available(iOS 16.0, *)) {
+        if ([role isEqualToString:UIWindowSceneSessionRoleExternalDisplayNonInteractive]) {
+            return true;
+        }
+    }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    if ([role isEqualToString:UIWindowSceneSessionRoleExternalDisplay]) {
+        return true;
+    }
+#pragma clang diagnostic pop
+#endif
+    return false;
+}
+
 API_AVAILABLE(ios(13.0))
 @implementation SDLUIKitSceneDelegate
 {
@@ -357,6 +381,48 @@ API_AVAILABLE(ios(13.0))
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)connectionOptions
 {
     if (![scene isKindOfClass:[UIWindowScene class]]) {
+        return;
+    }
+
+    if (UIKit_IsExternalDisplayScene(scene)) {
+#ifndef SDL_PLATFORM_VISIONOS
+        if (UIKit_HasExternalDisplayAccessory()) {
+            UIWindowScene *windowScene = (UIWindowScene *)scene;
+            SDL_VideoDisplay *display = UIKit_GetVideoDisplayForScreen(windowScene.screen);
+            if (display) {
+                // The new scene is replacing an earlier one on the same display, so move windows over to it
+                SDL_Window **windows = SDL_GetWindows(NULL);
+                if (windows) {
+                    for (int i = 0; windows[i]; ++i) {
+                        SDL_Window *window = windows[i];
+                        SDL_UIKitWindowData *data = (__bridge SDL_UIKitWindowData *)window->internal;
+                        if (data && window->displayID == display->id && data.uiwindow.windowScene != windowScene) {
+                            data.uiwindow.windowScene = windowScene;
+                        }
+                    }
+                    SDL_free(windows);
+                }
+            } else {
+                UIKit_AddDisplay(windowScene.screen, true);
+            }
+            return;
+        }
+#endif // !SDL_PLATFORM_VISIONOS
+
+        // Leave external display scenes alone, so the system can mirror the display
+        return;
+    }
+
+    if (SDL_main_started) {
+        // The application is already running, so just handle any URLs passed in
+        for (NSUserActivity *activity in connectionOptions.userActivities) {
+            if (activity.webpageURL) {
+                [self handleURL:activity.webpageURL];
+            }
+        }
+        for (UIOpenURLContext *urlContext in connectionOptions.URLContexts) {
+            [self handleURL:urlContext.URL];
+        }
         return;
     }
 
@@ -419,6 +485,7 @@ API_AVAILABLE(ios(13.0))
     }
 
     SDL_SetMainReady();
+    SDL_main_started = true;
     [self performSelector:@selector(postFinishLaunch) withObject:nil afterDelay:0.0];
 }
 
@@ -427,7 +494,12 @@ API_AVAILABLE(ios(13.0))
 {
     if (@available(iOS 27.0, *)) {
         const bool orientationchanged = (windowScene.effectiveGeometry.interfaceOrientation != previousEffectiveGeometry.interfaceOrientation);
-        if (orientationchanged) {
+        bool sizechanged = false;
+        if (!CGSizeEqualToSize(windowScene.effectiveGeometry.coordinateSpace.bounds.size, previousEffectiveGeometry.coordinateSpace.bounds.size)) {
+            // The scene may have moved to another screen, e.g. when an iPhone Duo is opened
+            sizechanged = true;
+        }
+        if (orientationchanged || sizechanged) {
             SDL_OnApplicationDidChangeStatusBarOrientation();
         }
     }
@@ -442,23 +514,42 @@ API_AVAILABLE(ios(13.0))
     }
 }
 
+- (void)scene:(UIScene *)scene continueUserActivity:(NSUserActivity *)userActivity
+{
+    if (userActivity.webpageURL) {
+        [self handleURL:userActivity.webpageURL];
+    }
+}
+
 - (void)sceneDidBecomeActive:(UIScene *)scene
 {
+    if (UIKit_IsExternalDisplayScene(scene)) {
+        return;
+    }
     SDL_OnApplicationDidEnterForeground();
 }
 
 - (void)sceneWillResignActive:(UIScene *)scene
 {
+    if (UIKit_IsExternalDisplayScene(scene)) {
+        return;
+    }
     SDL_OnApplicationWillEnterBackground();
 }
 
 - (void)sceneWillEnterForeground:(UIScene *)scene
 {
+    if (UIKit_IsExternalDisplayScene(scene)) {
+        return;
+    }
     SDL_OnApplicationWillEnterForeground();
 }
 
 - (void)sceneDidEnterBackground:(UIScene *)scene
 {
+    if (UIKit_IsExternalDisplayScene(scene)) {
+        return;
+    }
     SDL_OnApplicationDidEnterBackground();
 }
 
@@ -695,6 +786,15 @@ API_AVAILABLE(ios(13.0))
     // TODO: Handle options
     [self sendDropFileForURL:url fromSourceApplication:NULL];
     return YES;
+}
+
+- (BOOL)application:(UIApplication *)application continueUserActivity:(NSUserActivity *)userActivity restorationHandler:(void (^)(NSArray<id<UIUserActivityRestoring>> *restorableObjects))restorationHandler
+{
+    if (userActivity.webpageURL) {
+        [self sendDropFileForURL:userActivity.webpageURL fromSourceApplication:NULL];
+        return YES;
+    }
+    return NO;
 }
 
 @end // SDLUIKitDelegate
