@@ -136,6 +136,10 @@ public class SDL {
         // Unsupported
     }
 
+    public static void setDesiredHDRHeadroom(final float headroom) {
+        // Unsupported (sorry, we don't do HDR yet)
+    }
+
     public static void initTouch() {
         // TODO
     }
@@ -201,17 +205,22 @@ public class SDL {
     static String getDeviceFormFactor()
     {
         // TODO: WearOS
-        if (isAndroidTV()) {
-            return "tv";
-        } else if (isVRHeadset()) {
-            return "headset";
-        } else if (isTablet()) {
-            return "tablet";
-            //} else if (isAndroidAutomotive()) {
-            //    return "car";
-        } else {
-            return "phone";
+        if(isGooglePlayOnPC()) return "desktop";
+        if (isAndroidTV()) return "tv";
+        if (isVRHeadset()) return "headset";
+        if (isTablet()) return "tablet";
+        return "phone";
+    }
+
+    /**
+     * This method is called by SDL using JNI.
+     */
+    public static boolean isGooglePlayOnPC() {
+        Activity activity = getContext();
+        if (activity != null) {
+            return activity.getPackageManager().hasSystemFeature("com.google.android.play.feature.HPE_EXPERIENCE");
         }
+        return false;
     }
 
     public static boolean getManifestEnvironmentVariables() {
@@ -661,4 +670,5 @@ public class SDL {
     public static native void onNativePinchStart(float span_x, float span_y, float focus_x, float focus_y);
     public static native void onNativePinchUpdate(float scale, float span_x, float span_y, float focus_x, float focus_y);
     public static native void onNativePinchEnd();
+    public static native void nativeSetScreenHDRHeadroom(float headroom);
 }

@@ -14,4 +14,11 @@ public class SDLConstants {
 
     // SDLControllerManager backs all three of these, so it is set up when any are present.
     static final int SDL_INIT_CONTROLLER = SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD | SDL_INIT_HAPTIC;
+
+    // These match SDL_PowerState
+    public static final int SDL_POWERSTATE_UNKNOWN = 0;
+    public static final int SDL_POWERSTATE_ON_BATTERY = 1;
+    public static final int SDL_POWERSTATE_NO_BATTERY = 2;
+    public static final int SDL_POWERSTATE_CHARGING = 3;
+    public static final int SDL_POWERSTATE_CHARGED = 4;
 }

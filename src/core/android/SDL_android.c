@@ -642,7 +642,7 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(nativeSetupJNI)(JNIEnv *env, jclass cl
     }
 
     // Register ART side methods
-    register_methods(env, "git/mojo/sdl/SDLA", SDLActivity_tab, SDL_arraysize(SDLActivity_tab));
+    register_methods(env, "git/mojo/sdl/SDL", SDLActivity_tab, SDL_arraysize(SDLActivity_tab));
 #ifndef SDL_VIDEO_DISABLED
     register_methods(env, "git/mojo/sdl/input/SDLInputConnection", SDLInputConnection_tab, SDL_arraysize(SDLInputConnection_tab));
 #endif
@@ -652,7 +652,7 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(nativeSetupJNI)(JNIEnv *env, jclass cl
 #ifdef SDL_ANDROID_NEED_CONTROLLER_MANAGER
     register_methods(env, "git/mojo/sdl/input/SDLControllerManager", SDLControllerManager_tab, SDL_arraysize(SDLControllerManager_tab));
 #endif
-    register_methods(env, "git/mojo/sdl/hid/    HIDDeviceManager", HIDDeviceManager_tab, SDL_arraysize(HIDDeviceManager_tab));
+    register_methods(env, "git/mojo/sdl/hid/HIDDeviceManager", HIDDeviceManager_tab, SDL_arraysize(HIDDeviceManager_tab));
 
     /* Use a mutex to prevent concurrency issues between Java Activity and Native thread code, when using 'Android_Window'.
      * (Eg. Java sending Touch events, while native code is destroying the main SDL_Window. )

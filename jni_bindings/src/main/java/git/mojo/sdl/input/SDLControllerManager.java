@@ -6,6 +6,7 @@ import java.util.Comparator;
 import java.util.List;
 
 import android.content.Context;
+import android.hardware.BatteryState;
 import android.hardware.input.InputManager;
 import android.hardware.input.InputManager.InputDeviceListener;
 import android.hardware.lights.Light;
@@ -17,6 +18,8 @@ import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.graphics.Color;
+import android.hardware.usb.UsbDevice;
+import android.hardware.usb.UsbManager;
 import android.os.Build;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
@@ -48,20 +51,21 @@ public class SDLControllerManager
     public static native void nativeSetupJNI();
 
     static native void nativeAddJoystick(int device_id, String name, String desc,
-                                                int vendor_id, int product_id,
-                                                int button_mask,
-                                                int naxes, int axis_mask, int nhats, boolean can_rumble, boolean has_rgb_led,
-                                                boolean has_accelerometer, boolean has_gyroscope);
+                                         int vendor_id, int product_id,
+                                         int button_mask,
+                                         int naxes, int axis_mask, int nhats, boolean can_rumble, boolean has_rgb_led,
+                                         boolean has_accelerometer, boolean has_gyroscope,
+                                         boolean is_usb);
     static native void nativeRemoveJoystick(int device_id);
     static native void nativeAddHaptic(int device_id, String name);
     static native void nativeRemoveHaptic(int device_id);
-    static public native boolean onNativePadDown(int device_id, int keycode, int scancode);
-    static public native boolean onNativePadUp(int device_id, int keycode, int scancode);
-    static native void onNativeJoy(int device_id, int axis,
-                                          float value);
     static native void onNativeHat(int device_id, int hat_id,
                                           int x, int y);
-    static native void onNativeJoySensor(int device_id, int sensor_type, long sensor_timestamp, float x, float y, float z);
+    static native void onNativeAxis(int device_id, int axis,
+                                   float value);
+    public static native boolean onNativeButton(int deviceId, int keycode, int scancode, boolean down);
+    static native void onNativeSensor(int device_id, int sensor_type, long sensor_timestamp, float x, float y, float z);
+    public static native void onNativePowerInfo(int deviceId, int state, int percent);
 
     protected static SDLJoystickHandler mJoystickHandler;
     protected static SDLHapticHandler mHapticHandler;
@@ -166,6 +170,13 @@ public class SDLControllerManager
         if (mHapticHandler != null) {
             mHapticHandler.stop(device_id);
         }
+    }
+
+    /**
+     * This method is called by SDL using JNI.
+     */
+    static void joystickSendPowerInfo(int device_id) {
+        mJoystickHandler.sendPowerInfo(device_id);
     }
 
     /**
@@ -396,9 +407,11 @@ class SDLJoystickHandler {
         }
 
         SDLControllerManager.nativeAddJoystick(joystick.device_id, joystick.name, joystick.desc,
-                getVendorId(joystickDevice), getProductId(joystickDevice),
-                getButtonMask(joystickDevice), joystick.axes.size(), getAxisMask(joystick.axes), joystick.hats.size()/2, can_rumble, has_rgb_led,
-                has_accelerometer, has_gyroscope);
+            getVendorId(joystickDevice), getProductId(joystickDevice),
+            getButtonMask(joystickDevice), joystick.axes.size(), getAxisMask(joystick.axes), joystick.hats.size()/2, can_rumble, has_rgb_led,
+            has_accelerometer, has_gyroscope, isUSBDevice(joystickDevice));
+
+        sendPowerInfo(joystick.device_id);
     }
 
     void deviceRemoved(int device_id) {
@@ -447,7 +460,7 @@ class SDLJoystickHandler {
                     InputDevice.MotionRange range = joystick.axes.get(i);
                     /* Normalize the value to -1...1 */
                     float value = (event.getAxisValue(range.getAxis(), actionPointerIndex) - range.getMin()) / range.getRange() * 2.0f - 1.0f;
-                    SDLControllerManager.onNativeJoy(joystick.device_id, i, value);
+                    SDLControllerManager.onNativeAxis(joystick.device_id, i, value);
                 }
                 for (int i = 0; i < joystick.hats.size() / 2; i++) {
                     int hatX = Math.round(event.getAxisValue(joystick.hats.get(2 * i).getAxis(), actionPointerIndex));
@@ -459,6 +472,45 @@ class SDLJoystickHandler {
         return true;
     }
 
+    void sendPowerInfo(int device_id) {
+        if (Build.VERSION.SDK_INT < 31 /* Android 12.0 (S) */) {
+            return;
+        }
+
+        InputDevice joystickDevice = InputDevice.getDevice(device_id);
+        if (joystickDevice == null) {
+            return;
+        }
+
+        BatteryState batteryState = joystickDevice.getBatteryState();
+        int state = SDLConstants.SDL_POWERSTATE_NO_BATTERY;
+        int percent = -1;
+        if (batteryState.isPresent()) {
+            switch (batteryState.getStatus()) {
+                case BatteryState.STATUS_CHARGING:
+                    state = SDLConstants.SDL_POWERSTATE_CHARGING;
+                    break;
+                case BatteryState.STATUS_DISCHARGING:
+                    state = SDLConstants.SDL_POWERSTATE_ON_BATTERY;
+                    break;
+                case BatteryState.STATUS_NOT_CHARGING:
+                    // Plugged in but not charging, same as the Linux power_supply "Not charging" case
+                case BatteryState.STATUS_FULL:
+                    state = SDLConstants.SDL_POWERSTATE_CHARGED;
+                    break;
+                default:
+                    state = SDLConstants.SDL_POWERSTATE_UNKNOWN;
+                    break;
+            }
+
+            float capacity = batteryState.getCapacity();
+            if (!Float.isNaN(capacity)) {
+                percent = Math.round(capacity * 100.0f);
+            }
+        }
+        SDLControllerManager.onNativePowerInfo(device_id, state, percent);
+    }
+
     String getJoystickDescriptor(InputDevice joystickDevice) {
         String desc = joystickDevice.getDescriptor();
 
@@ -467,6 +519,36 @@ class SDLJoystickHandler {
         }
 
         return joystickDevice.getName();
+    }
+
+    boolean isUSBDevice(InputDevice joystickDevice) {
+        if (joystickDevice.isVirtual()) {
+            return false;
+        }
+
+        if (Build.VERSION.SDK_INT >= 29 /* Android 10.0 (Q) */ && !joystickDevice.isExternal()) {
+            return true;
+        }
+
+        int vendor_id = joystickDevice.getVendorId();
+        int product_id = joystickDevice.getProductId();
+        if (vendor_id == 0 && product_id == 0) {
+            return false;
+        }
+
+        try {
+            UsbManager usbManager = (UsbManager) SDL.getContext().getSystemService(Context.USB_SERVICE);
+            if (usbManager != null) {
+                for (UsbDevice usbDevice : usbManager.getDeviceList().values()) {
+                    if (usbDevice.getVendorId() == vendor_id && usbDevice.getProductId() == product_id) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            // We can't see USB devices
+        }
+        return false;
     }
 
     int getProductId(InputDevice joystickDevice) {
@@ -1081,6 +1163,6 @@ class SDLJoySensorListener implements SensorEventListener {
 
     @Override
     public void onSensorChanged(SensorEvent event) {
-        SDLControllerManager.onNativeJoySensor(device_id, event.sensor.getType(), event.timestamp, event.values[0], event.values[1], event.values[2]);
+        SDLControllerManager.onNativeSensor(device_id, event.sensor.getType(), event.timestamp, event.values[0], event.values[1], event.values[2]);
     }
 }
