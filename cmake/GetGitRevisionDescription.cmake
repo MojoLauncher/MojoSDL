@@ -131,6 +131,7 @@ function(get_git_head_revision _refspecvar _hashvar)
                                  ${submodule})
             string(STRIP ${GIT_DIR_RELATIVE} GIT_DIR_RELATIVE)
             get_filename_component(SUBMODULE_DIR ${GIT_DIR} PATH)
+            get_filename_component(SUBMODULE_DIR "${SUBMODULE_DIR}" REALPATH)
             get_filename_component(GIT_DIR ${SUBMODULE_DIR}/${GIT_DIR_RELATIVE}
                                    ABSOLUTE)
             set(HEAD_SOURCE_FILE "${GIT_DIR}/HEAD")
