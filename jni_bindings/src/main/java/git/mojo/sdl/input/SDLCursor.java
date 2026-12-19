@@ -1,4 +1,4 @@
-package git.mojo.sdl;
+package git.mojo.sdl.input;
 
 import android.graphics.Bitmap;
 

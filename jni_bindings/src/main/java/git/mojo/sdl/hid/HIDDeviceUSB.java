@@ -1,4 +1,4 @@
-package git.mojo.sdl;
+package git.mojo.sdl.hid;
 
 import android.hardware.usb.*;
 import android.util.Log;

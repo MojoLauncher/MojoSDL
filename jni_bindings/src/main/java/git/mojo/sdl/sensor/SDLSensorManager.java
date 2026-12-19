@@ -1,4 +1,4 @@
-package git.mojo.sdl;
+package git.mojo.sdl.sensor;
 
 import android.hardware.Sensor;
 import android.hardware.SensorEventListener;

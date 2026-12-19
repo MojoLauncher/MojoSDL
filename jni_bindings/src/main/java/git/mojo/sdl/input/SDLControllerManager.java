@@ -1,4 +1,4 @@
-package git.mojo.sdl;
+package git.mojo.sdl.input;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -26,6 +26,9 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 
+import git.mojo.sdl.SDL;
+import git.mojo.sdl.SDLSensorManager;
+
 
 public class SDLControllerManager
 {
@@ -41,7 +44,7 @@ public class SDLControllerManager
         mEnabledCallback = callback;
     }
 
-    static native void nativeSetupJNI();
+    public static native void nativeSetupJNI();
 
     static native void nativeAddJoystick(int device_id, String name, String desc,
                                                 int vendor_id, int product_id,
@@ -65,7 +68,7 @@ public class SDLControllerManager
 
     private static final String TAG = "SDLControllerManager";
 
-    static void initialize() {
+    public static void initialize() {
         if (mJoystickHandler == null) {
             mJoystickHandler = new SDLJoystickHandler();
         }

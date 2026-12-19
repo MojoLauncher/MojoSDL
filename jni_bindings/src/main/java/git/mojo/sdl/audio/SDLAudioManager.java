@@ -1,4 +1,4 @@
-package git.mojo.sdl;
+package git.mojo.sdl.audio;
 
 import android.content.Context;
 import android.media.AudioDeviceCallback;
@@ -7,14 +7,14 @@ import android.media.AudioManager;
 import android.os.Build;
 import android.util.Log;
 
-class SDLAudioManager {
+public class SDLAudioManager {
     protected static final String TAG = "SDLAudio";
 
     protected static Context mContext;
 
     private static AudioDeviceCallback mAudioDeviceCallback;
 
-    static void initialize() {
+    public static void initialize() {
         mAudioDeviceCallback = null;
 
         if(Build.VERSION.SDK_INT >= 24 /* Android 7.0 (N) */)
@@ -37,7 +37,7 @@ class SDLAudioManager {
         }
     }
 
-    static void setContext(Context context) {
+    public static void setContext(Context context) {
         mContext = context;
     }
 
@@ -114,7 +114,7 @@ class SDLAudioManager {
         }
     }
 
-    static native void nativeSetupJNI();
+    public static native void nativeSetupJNI();
 
     static native void nativeRemoveAudioDevice(boolean recording, int deviceId);
 

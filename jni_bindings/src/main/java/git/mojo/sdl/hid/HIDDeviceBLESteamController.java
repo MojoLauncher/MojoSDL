@@ -1,4 +1,4 @@
-package git.mojo.sdl;
+package git.mojo.sdl.hid;
 
 import android.content.Context;
 import android.bluetooth.BluetoothDevice;

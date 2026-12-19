@@ -1,9 +1,11 @@
-package git.mojo.sdl;
+package git.mojo.sdl.input;
 
 import android.text.Editable;
 import android.view.*;
 import android.view.inputmethod.BaseInputConnection;
 import android.widget.EditText;
+
+import git.mojo.sdl.SDL;
 
 public class SDLInputConnection extends BaseInputConnection
 {
@@ -35,7 +37,7 @@ public class SDLInputConnection extends BaseInputConnection
          */
 
         if (event.getKeyCode() == KeyEvent.KEYCODE_ENTER) {
-            if (SDLActivity.onNativeSoftReturnKey()) {
+            if (SDL.onNativeSoftReturnKey()) {
                 return true;
             }
         }

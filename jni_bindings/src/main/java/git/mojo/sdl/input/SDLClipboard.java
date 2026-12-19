@@ -1,4 +1,4 @@
-package git.mojo.sdl;
+package git.mojo.sdl.input;
 
 public interface SDLClipboard {
     String getClipboardString();
