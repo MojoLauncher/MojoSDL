@@ -70,6 +70,14 @@
 #define EGL_PRESENT_OPAQUE_EXT 0x31DF
 #endif // EGL_EXT_present_opaque
 
+#ifndef EGL_EXT_swap_tearing_hint
+#define EGL_EXT_swap_tearing_hint 1
+#define EGL_SWAP_TEARING_HINT_VSYNC_EXT 0x35A1
+#define EGL_SWAP_TEARING_HINT_ASYNC_EXT 0x35A2
+#define EGL_SWAP_TEARING_HINT_DEFAULT_EXT 0x35A3
+#define EGL_SWAP_TEARING_HINT_EXT 0x35A0
+#endif // EGL_EXT_swap_tearing_hint
+
 #ifdef SDL_VIDEO_DRIVER_RPI
 // Raspbian places the OpenGL ES/EGL binaries in a non standard path
 #define DEFAULT_EGL        (vc4 ? "libEGL.so.1" : "libbrcmEGL.so")
@@ -356,7 +364,7 @@ static bool SDL_EGL_LoadLibraryInternal(SDL_VideoDevice *_this, const char *egl_
     egl_dll_handle = mojoexec_acq_egl_handle();
     if (egl_dll_handle) {
         opengl_dll_handle = egl_dll_handle; // In mojoexec case egl handle = opengl handle
-        SDL_Log("acquired EGL handle from mojoexec = %p\n", egl_dll_handle);
+        SDL_LogInfo(SDL_LOG_CATEGORY_SYSTEM, "acquired EGL handle from mojoexec = %p\n", egl_dll_handle);
     }
 #endif
 
@@ -467,7 +475,10 @@ static bool SDL_EGL_LoadLibraryInternal(SDL_VideoDevice *_this, const char *egl_
         egl_dll_handle = SDL_LoadObject(egl_path);
     }
     // Try loading a EGL symbol, if it does not work try the default library paths
-    if (!egl_dll_handle) {
+    if (!egl_dll_handle || SDL_LoadFunction(egl_dll_handle, "eglChooseConfig") == NULL) {
+        if (egl_dll_handle) {
+            SDL_UnloadObject(egl_dll_handle);
+        }
         path = SDL_GetHint(SDL_HINT_EGL_LIBRARY);
         if (!path) {
             path = DEFAULT_EGL;
@@ -481,7 +492,10 @@ static bool SDL_EGL_LoadLibraryInternal(SDL_VideoDevice *_this, const char *egl_
         }
 #endif
 
-        if (!egl_dll_handle) {
+        if (!egl_dll_handle || SDL_LoadFunction(egl_dll_handle, "eglChooseConfig") == NULL) {
+            if (egl_dll_handle) {
+                SDL_UnloadObject(egl_dll_handle);
+            }
             return SDL_SetError("Could not load EGL library");
         }
         SDL_ClearError();
@@ -491,25 +505,27 @@ static bool SDL_EGL_LoadLibraryInternal(SDL_VideoDevice *_this, const char *egl_
     _this->egl_data->egl_dll_handle = egl_dll_handle;
 
     // Load new function pointers
+    LOAD_FUNC(PFNEGLGETDISPLAYPROC, eglGetDisplay);
+    LOAD_FUNC(PFNEGLINITIALIZEPROC, eglInitialize);
+    LOAD_FUNC(PFNEGLTERMINATEPROC, eglTerminate);
     LOAD_FUNC(PFNEGLGETPROCADDRESSPROC, eglGetProcAddress);
-    LOAD_FUNC_EGLEXT(PFNEGLGETDISPLAYPROC, eglGetDisplay);
-    LOAD_FUNC_EGLEXT(PFNEGLINITIALIZEPROC, eglInitialize);
-    LOAD_FUNC_EGLEXT(PFNEGLTERMINATEPROC, eglTerminate);
-    LOAD_FUNC_EGLEXT(PFNEGLCHOOSECONFIGPROC, eglChooseConfig);
+    LOAD_FUNC(PFNEGLCHOOSECONFIGPROC, eglChooseConfig);
     LOAD_FUNC(PFNEGLCREATECONTEXTPROC, eglCreateContext);
     LOAD_FUNC(PFNEGLDESTROYCONTEXTPROC, eglDestroyContext);
-    LOAD_FUNC_EGLEXT(PFNEGLCREATEPBUFFERSURFACEPROC, eglCreatePbufferSurface);
-    LOAD_FUNC_EGLEXT(PFNEGLCREATEWINDOWSURFACEPROC, eglCreateWindowSurface);
-    LOAD_FUNC_EGLEXT(PFNEGLDESTROYSURFACEPROC, eglDestroySurface);
+    LOAD_FUNC(PFNEGLCREATEPBUFFERSURFACEPROC, eglCreatePbufferSurface);
+    LOAD_FUNC(PFNEGLCREATEWINDOWSURFACEPROC, eglCreateWindowSurface);
+    LOAD_FUNC(PFNEGLDESTROYSURFACEPROC, eglDestroySurface);
     LOAD_FUNC(PFNEGLMAKECURRENTPROC, eglMakeCurrent);
-    LOAD_FUNC_EGLEXT(PFNEGLSWAPBUFFERSPROC, eglSwapBuffers);
-    LOAD_FUNC_EGLEXT(PFNEGLSWAPINTERVALPROC, eglSwapInterval);
-    LOAD_FUNC_EGLEXT(PFNEGLQUERYSTRINGPROC, eglQueryString);
-    LOAD_FUNC_EGLEXT(PFNEGLGETCONFIGATTRIBPROC, eglGetConfigAttrib);
-    LOAD_FUNC_EGLEXT(PFNEGLWAITNATIVEPROC, eglWaitNative);
-    LOAD_FUNC_EGLEXT(PFNEGLWAITGLPROC, eglWaitGL);
-    LOAD_FUNC_EGLEXT(PFNEGLBINDAPIPROC, eglBindAPI);
-    LOAD_FUNC_EGLEXT(PFNEGLGETERRORPROC, eglGetError);
+    LOAD_FUNC(PFNEGLSWAPBUFFERSPROC, eglSwapBuffers);
+    LOAD_FUNC(PFNEGLSWAPINTERVALPROC, eglSwapInterval);
+    LOAD_FUNC(PFNEGLQUERYSTRINGPROC, eglQueryString);
+    LOAD_FUNC(PFNEGLGETCONFIGATTRIBPROC, eglGetConfigAttrib);
+    LOAD_FUNC(PFNEGLWAITNATIVEPROC, eglWaitNative);
+    LOAD_FUNC(PFNEGLWAITGLPROC, eglWaitGL);
+    LOAD_FUNC(PFNEGLBINDAPIPROC, eglBindAPI);
+    LOAD_FUNC(PFNEGLGETERRORPROC, eglGetError);
+    LOAD_FUNC(PFNEGLGETCURRENTSURFACEPROC, eglGetCurrentSurface);
+    LOAD_FUNC(PFNEGLSURFACEATTRIBPROC, eglSurfaceAttrib);
     LOAD_FUNC_EGLEXT(PFNEGLQUERYDEVICESEXTPROC, eglQueryDevicesEXT);
     LOAD_FUNC_EGLEXT(PFNEGLGETPLATFORMDISPLAYEXTPROC, eglGetPlatformDisplayEXT);
     // Atomic functions
@@ -853,15 +869,7 @@ static bool SDL_EGL_PrivateChooseConfig(SDL_VideoDevice *_this, bool set_config_
     }
 
     attribs[i++] = EGL_RENDERABLE_TYPE;
-#ifdef SDL_VIDEO_DRIVER_ANDROID
-    if (mojoexec_renderspec.force_gles_context && mojoexec_renderspec.override_major_version > 0)
-        _this->gl_config.major_version = mojoexec_renderspec.override_major_version;
-#endif
-    int es = 0;
-#ifdef SDL_VIDEO_DRIVER_ANDROID
-    es = mojoexec_renderspec.force_gles_context;
-#endif
-    if (_this->gl_config.profile_mask == SDL_GL_CONTEXT_PROFILE_ES || es) {
+    if (_this->gl_config.profile_mask == SDL_GL_CONTEXT_PROFILE_ES) {
 #ifdef EGL_KHR_create_context
         if (_this->gl_config.major_version >= 3 &&
             SDL_EGL_HasExtension(_this, SDL_EGL_DISPLAY_EXTENSION, "EGL_KHR_create_context")) {
@@ -1024,18 +1032,6 @@ SDL_GLContext SDL_EGL_CreateContext(SDL_VideoDevice *_this, EGLSurface egl_surfa
     EGLint major_version = _this->gl_config.major_version;
     EGLint minor_version = _this->gl_config.minor_version;
     bool profile_es = (profile_mask == SDL_GL_CONTEXT_PROFILE_ES);
-
-#ifdef SDL_VIDEO_DRIVER_ANDROID
-    if (mojoexec_renderspec.force_gles_context) {
-        profile_mask = SDL_GL_CONTEXT_PROFILE_ES;
-        profile_es = true;
-        if (mojoexec_renderspec.override_major_version > 0) {
-            major_version = mojoexec_renderspec.override_major_version;
-            minor_version = 0; // TODO: really?
-        }
-        _this->gl_config.flags &= ~SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG;
-    }
-#endif
 
     if (!_this->egl_data) {
         SDL_SetError("EGL not initialized");
@@ -1244,20 +1240,48 @@ bool SDL_EGL_MakeCurrent(SDL_VideoDevice *_this, EGLSurface egl_surface, SDL_GLC
 
 bool SDL_EGL_SetSwapInterval(SDL_VideoDevice *_this, int interval)
 {
-    EGLBoolean status;
-
     if (!_this->egl_data) {
         return SDL_SetError("EGL not initialized");
     }
 
-    /* FIXME: Revisit this check when EGL_EXT_swap_control_tear is published:
-     * https://github.com/KhronosGroup/EGL-Registry/pull/113
-     */
-    if (interval < 0) {
-        return SDL_SetError("Late swap tearing currently unsupported");
+    const bool has_swap_tearing_hint = SDL_EGL_HasExtension(_this, SDL_EGL_DISPLAY_EXTENSION, "EGL_EXT_swap_tearing_hint");
+    if ((interval < 0) && !has_swap_tearing_hint) {
+        return SDL_SetError("Late swap tearing unsupported");
     }
 
-    status = _this->egl_data->eglSwapInterval(_this->egl_data->egl_display, interval);
+    EGLBoolean status;
+    int egl_interval = interval;
+    if (has_swap_tearing_hint) {  // (quotes in this block's comments are from the EGL_EXT_swap_tearing_hint spec.)
+        EGLSurface surface = _this->egl_data->eglGetCurrentSurface(EGL_DRAW);
+        if (surface != EGL_NO_SURFACE) {
+            const char *sdlhint = SDL_GetHint(SDL_HINT_VIDEO_EGL_SWAP_TEARING_HINT);
+            EGLint hint_value;
+            if (sdlhint) {
+                if (SDL_strcmp(sdlhint, "async") == 0) {
+                    hint_value = EGL_SWAP_TEARING_HINT_ASYNC_EXT;
+                } else if (SDL_strcmp(sdlhint, "vsync") == 0) {
+                    hint_value = EGL_SWAP_TEARING_HINT_VSYNC_EXT;
+                } else if (SDL_strcmp(sdlhint, "default") == 0) {
+                    hint_value = EGL_SWAP_TEARING_HINT_DEFAULT_EXT;
+                } else {
+                    hint_value = EGL_SWAP_TEARING_HINT_DEFAULT_EXT;  // oh well.
+                }
+            } else if (interval < 0) {
+                // "EGL_SWAP_TEARING_HINT_ASYNC_EXT, swap_interval > 0: This is equivalent to a negative swap interval with GLX_EXT_swap_control_tear, and to Vulkan's VK_PRESENT_MODE_FIFO_RELAXED_KHR."
+                hint_value = EGL_SWAP_TEARING_HINT_ASYNC_EXT;
+                egl_interval = -interval;  // make it positive for eglSwapInterval.
+            } else if (interval == 0) {
+                // "EGL_SWAP_TEARING_HINT_ASYNC_EXT, swap_interval = 0: This is the normal behavior in GLX and core EGL for a swap interval of zero. The Vulkan equivalent is VK_PRESENT_MODE_IMMEDIATE_KHR."
+                hint_value = EGL_SWAP_TEARING_HINT_ASYNC_EXT;
+            } else /*if (interval > 0)*/ {
+                // "EGL_SWAP_TEARING_HINT_VSYNC_EXT, swap_interval > 0: This is the normal behavior in GLX and core EGL for a non-zero swap interval. The Vulkan equivalent is VK_PRESENT_MODE_FIFO_KHR."
+                hint_value = EGL_SWAP_TEARING_HINT_VSYNC_EXT;
+            }
+            status = _this->egl_data->eglSurfaceAttrib(_this->egl_data->egl_display, surface, EGL_SWAP_TEARING_HINT_EXT, hint_value);
+        }
+    }
+
+    status = _this->egl_data->eglSwapInterval(_this->egl_data->egl_display, egl_interval);
     if (status == EGL_TRUE) {
         _this->egl_data->egl_swapinterval = interval;
         return true;
@@ -1347,11 +1371,7 @@ EGLSurface SDL_EGL_CreateSurface(SDL_VideoDevice *_this, SDL_Window *window, Nat
                 attribs[attr++] = EGL_GL_COLORSPACE_KHR;
                 attribs[attr++] = SDL_GetStringBoolean(srgbhint, false) ? EGL_GL_COLORSPACE_SRGB_KHR : EGL_GL_COLORSPACE_LINEAR_KHR;
             }
-        } else if (_this->gl_config.framebuffer_srgb_capable >= 0
-                   #ifdef SDL_VIDEO_DRIVER_ANDROID
-                   && !mojoexec_renderspec.force_gles_context
-                    #endif
-        ) {  // default behavior without the hint.
+        } else if (_this->gl_config.framebuffer_srgb_capable >= 0) {  // default behavior without the hint.
             attribs[attr++] = EGL_GL_COLORSPACE_KHR;
             attribs[attr++] = _this->gl_config.framebuffer_srgb_capable ? EGL_GL_COLORSPACE_SRGB_KHR : EGL_GL_COLORSPACE_LINEAR_KHR;
         }

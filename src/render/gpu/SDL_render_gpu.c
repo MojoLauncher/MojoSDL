@@ -44,7 +44,7 @@ typedef struct GPU_SimpleFragmentShaderUniformData
 
 typedef struct GPU_AdvancedFragmentShaderUniformData
 {
-    float scRGB_output;
+    float output_type;
     float texture_type;
     float input_type;
     float color_scale;
@@ -84,6 +84,10 @@ static const float INPUTTYPE_SRGB = 1;
 static const float INPUTTYPE_SCRGB = 2;
 static const float INPUTTYPE_HDR10 = 3;
 
+static const float OUTPUTTYPE_SRGB = 1;
+static const float OUTPUTTYPE_SCRGB = 2;
+static const float OUTPUTTYPE_HDR10 = 3;
+
 typedef struct GPU_RenderData
 {
     bool external_device;
@@ -98,6 +102,8 @@ typedef struct GPU_RenderData
         Uint32 width;
         Uint32 height;
     } backbuffer;
+
+    bool pixel_size_changed;
 
     struct
     {
@@ -166,6 +172,56 @@ static const SDL_PixelFormat supported_formats[] = {
     SDL_PIXELFORMAT_ARGB1555,
     SDL_PIXELFORMAT_ARGB4444
 };
+
+static bool CreateBackbuffer(SDL_Renderer *renderer, Uint32 w, Uint32 h)
+{
+    GPU_RenderData *data = (GPU_RenderData *)renderer->internal;
+    SDL_GPUTextureCreateInfo tci;
+    SDL_zero(tci);
+    tci.width = w;
+    tci.height = h;
+    tci.format = SDL_GetGPUSwapchainTextureFormat(data->device, renderer->window);
+    tci.layer_count_or_depth = 1;
+    tci.num_levels = 1;
+    tci.sample_count = SDL_GPU_SAMPLECOUNT_1;
+    tci.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+
+    SDL_ReleaseGPUTexture(data->device, data->backbuffer.texture);
+
+    SDL_zero(data->backbuffer);
+
+    data->backbuffer.texture = SDL_CreateGPUTexture(data->device, &tci);
+    if (!data->backbuffer.texture) {
+        return false;
+    }
+
+    data->backbuffer.width = tci.width;
+    data->backbuffer.height = tci.height;
+    data->backbuffer.format = tci.format;
+
+    return true;
+}
+
+// This method is called when the window's size changes.
+static void GPU_UpdateForWindowSizeChange(SDL_Renderer *renderer)
+{
+    GPU_RenderData *data = (GPU_RenderData *)renderer->internal;
+    int w, h;
+
+    if (SDL_GetWindowSizeInPixels(renderer->window, &w, &h) && w > 0 && h > 0 &&
+        ((Uint32)w != data->backbuffer.width || (Uint32)h != data->backbuffer.height)) {
+        CreateBackbuffer(renderer, w, h);
+    }
+}
+
+static void GPU_WindowEvent(SDL_Renderer *renderer, const SDL_WindowEvent *event)
+{
+    GPU_RenderData *data = (GPU_RenderData *)renderer->internal;
+
+    if (event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
+        data->pixel_size_changed = true;
+    }
+}
 
 static bool GPU_SupportsBlendMode(SDL_Renderer *renderer, SDL_BlendMode blendMode)
 {
@@ -301,7 +357,9 @@ static bool GPU_CreateTexture(SDL_Renderer *renderer, SDL_Texture *texture, SDL_
         format = SDL_GetGPUTextureFormatFromPixelFormat(texture->format);
         break;
     }
-    if (renderer->output_colorspace == SDL_COLORSPACE_SRGB_LINEAR) {
+    // Render targets use formats matching their own colorspace, so an sRGB target behaves like an sRGB swap chain
+    const SDL_Colorspace format_colorspace = (texture->access == SDL_TEXTUREACCESS_TARGET) ? texture->colorspace : renderer->output_colorspace;
+    if (format_colorspace == SDL_COLORSPACE_SRGB_LINEAR) {
         switch (format) {
         case SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM:
             format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB;
@@ -800,12 +858,33 @@ static void PushVertexUniforms(GPU_RenderData *data, SDL_RenderCommand *cmd)
     SDL_PushGPUVertexUniformData(data->state.command_buffer, 0, &uniforms, sizeof(uniforms));
 }
 
+static void SetScissor(GPU_RenderData *data, const SDL_Rect *rect)
+{
+    SDL_Rect output;
+    SDL_Rect clip;
+
+    // Metal and Vulkan reject scissor rects that extend outside the render target
+    output.x = 0;
+    output.y = 0;
+    if (data->state.render_target) {
+        output.w = data->state.render_target->w;
+        output.h = data->state.render_target->h;
+    } else {
+        output.w = (int)data->backbuffer.width;
+        output.h = (int)data->backbuffer.height;
+    }
+    if (!SDL_GetRectIntersection(&output, rect, &clip)) {
+        SDL_zero(clip);
+    }
+    SDL_SetGPUScissor(data->state.render_pass, &clip);
+}
+
 static void SetViewportAndScissor(GPU_RenderData *data)
 {
     SDL_SetGPUViewport(data->state.render_pass, &data->state.viewport);
 
     if (data->state.scissor_enabled) {
-        SDL_SetGPUScissor(data->state.render_pass, &data->state.scissor);
+        SetScissor(data, &data->state.scissor);
         data->state.scissor_was_enabled = true;
     } else if (data->state.scissor_was_enabled) {
         SDL_Rect r;
@@ -813,7 +892,7 @@ static void SetViewportAndScissor(GPU_RenderData *data)
         r.y = (int)data->state.viewport.y;
         r.w = (int)data->state.viewport.w;
         r.h = (int)data->state.viewport.h;
-        SDL_SetGPUScissor(data->state.render_pass, &r);
+        SetScissor(data, &r);
         data->state.scissor_was_enabled = false;
     }
 }
@@ -875,13 +954,44 @@ static SDL_GPUSampler *GetSampler(GPU_RenderData *data, SDL_PixelFormat format, 
     return data->samplers[key];
 }
 
+// Returns the input type for sRGB textures, based on whether the sampler converts them to linear
+static float GetSRGBInputType(SDL_Renderer *renderer, SDL_GPUTextureFormat format)
+{
+    const bool srgb_view = (format == SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB ||
+                            format == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM_SRGB);
+
+    if (SDL_RenderingLinearSpace(renderer)) {
+        if (!srgb_view) {
+            // The shader needs to convert from sRGB to linear
+            return INPUTTYPE_SRGB;
+        }
+    } else {
+        if (srgb_view) {
+            // The sampler converts to linear, so the shader needs to convert back to sRGB
+            return INPUTTYPE_SCRGB;
+        }
+    }
+    // The texture is already in the colorspace we're rendering in
+    return INPUTTYPE_UNSPECIFIED;
+}
+
 static void CalculateAdvancedShaderConstants(SDL_Renderer *renderer, const SDL_RenderCommand *cmd, const SDL_Texture *texture, GPU_AdvancedFragmentShaderUniformData *constants)
 {
     float output_headroom;
 
     SDL_zerop(constants);
 
-    constants->scRGB_output = (float)SDL_RenderingLinearSpace(renderer);
+    switch (renderer->current_colorspace) {
+    case SDL_COLORSPACE_SRGB_LINEAR:
+        constants->output_type = OUTPUTTYPE_SCRGB;
+        break;
+    case SDL_COLORSPACE_HDR10:
+        constants->output_type = OUTPUTTYPE_HDR10;
+        break;
+    default:
+        constants->output_type = OUTPUTTYPE_SRGB;
+        break;
+    }
     constants->color_scale = cmd->data.draw.color_scale;
 
     switch (texture->format) {
@@ -900,29 +1010,25 @@ static void CalculateAdvancedShaderConstants(SDL_Renderer *renderer, const SDL_R
             SDL_assert(!"Unknown scale mode");
             break;
         }
+        {
+            // The palette is stored in an RGBA32 texture
+            const SDL_GPUTextureFormat palette_format = SDL_GetGPUTextureFormatFromPixelFormat(SDL_PIXELFORMAT_RGBA32);
+            constants->input_type = GetSRGBInputType(renderer, palette_format);
+        }
         break;
     case SDL_PIXELFORMAT_YV12:
     case SDL_PIXELFORMAT_IYUV:
     case SDL_PIXELFORMAT_I444:
-        constants->texture_type = TEXTURETYPE_YUV;
-        constants->input_type = INPUTTYPE_SRGB;
-        break;
-    case SDL_PIXELFORMAT_NV12:
-        constants->texture_type = TEXTURETYPE_NV12;
-        constants->input_type = INPUTTYPE_SRGB;
-        break;
-    case SDL_PIXELFORMAT_NV21:
-        constants->texture_type = TEXTURETYPE_NV21;
-        constants->input_type = INPUTTYPE_SRGB;
-        break;
-    case SDL_PIXELFORMAT_P010:
-        constants->texture_type = TEXTURETYPE_NV12;
-        constants->input_type = INPUTTYPE_HDR10;
-        break;
     case SDL_PIXELFORMAT_I0FL:
     case SDL_PIXELFORMAT_I4FL:
         constants->texture_type = TEXTURETYPE_YUV;
-        constants->input_type = INPUTTYPE_HDR10;
+        break;
+    case SDL_PIXELFORMAT_NV12:
+    case SDL_PIXELFORMAT_P010:
+        constants->texture_type = TEXTURETYPE_NV12;
+        break;
+    case SDL_PIXELFORMAT_NV21:
+        constants->texture_type = TEXTURETYPE_NV21;
         break;
     default:
         switch (texture->format) {
@@ -942,15 +1048,28 @@ static void CalculateAdvancedShaderConstants(SDL_Renderer *renderer, const SDL_R
             }
             break;
         }
-        if (texture->colorspace == SDL_COLORSPACE_SRGB_LINEAR) {
+        switch (SDL_COLORSPACETRANSFER(texture->colorspace)) {
+        case SDL_TRANSFER_CHARACTERISTICS_LINEAR:
             constants->input_type = INPUTTYPE_SCRGB;
-        } else if (texture->colorspace == SDL_COLORSPACE_HDR10) {
+            break;
+        case SDL_TRANSFER_CHARACTERISTICS_PQ:
             constants->input_type = INPUTTYPE_HDR10;
-        } else {
-            // The sampler will convert from sRGB to linear on load if working in linear colorspace
-            constants->input_type = INPUTTYPE_UNSPECIFIED;
+            break;
+        default:
+            constants->input_type = GetSRGBInputType(renderer, ((GPU_TextureData *)texture->internal)->format);
+            break;
         }
         break;
+    }
+
+    if (constants->texture_type == TEXTURETYPE_YUV ||
+        constants->texture_type == TEXTURETYPE_NV12 ||
+        constants->texture_type == TEXTURETYPE_NV21) {
+        if (SDL_COLORSPACETRANSFER(texture->colorspace) == SDL_TRANSFER_CHARACTERISTICS_PQ) {
+            constants->input_type = INPUTTYPE_HDR10;
+        } else {
+            constants->input_type = INPUTTYPE_SRGB;
+        }
     }
 
     if (constants->texture_type == TEXTURETYPE_PALETTE_LINEAR ||
@@ -984,7 +1103,7 @@ static void CalculateAdvancedShaderConstants(SDL_Renderer *renderer, const SDL_R
 }
 
 static void Draw(
-    GPU_RenderData *data, SDL_RenderCommand *cmd,
+    SDL_Renderer *renderer, GPU_RenderData *data, SDL_RenderCommand *cmd,
     Uint32 num_verts,
     Uint32 offset,
     SDL_GPUPrimitiveType prim)
@@ -1000,18 +1119,21 @@ static void Draw(
     GPU_FragmentShaderID f_shader;
     GPU_SimpleFragmentShaderUniformData simple_constants = { cmd->data.draw.color_scale };
     GPU_AdvancedFragmentShaderUniformData advanced_constants;
+    const bool HDR10_output = (renderer->current_colorspace == SDL_COLORSPACE_HDR10);
 
     if (prim == SDL_GPU_PRIMITIVETYPE_TRIANGLELIST) {
         SDL_Texture *texture = cmd->data.draw.texture;
         if (texture) {
             v_shader = VERT_SHADER_TRI_TEXTURE;
 
-            CalculateAdvancedShaderConstants(texture->renderer, cmd, texture, &advanced_constants);
+            CalculateAdvancedShaderConstants(renderer, cmd, texture, &advanced_constants);
             if ((advanced_constants.texture_type == TEXTURETYPE_RGB ||
                  advanced_constants.texture_type == TEXTURETYPE_RGBA) &&
                 advanced_constants.input_type == INPUTTYPE_UNSPECIFIED &&
-                advanced_constants.tonemap_method == TONEMAP_NONE) {
-                if (texture->format == SDL_PIXELFORMAT_RGBA32 || texture->format == SDL_PIXELFORMAT_BGRA32) {
+                advanced_constants.tonemap_method == TONEMAP_NONE &&
+                !HDR10_output) {
+                if (texture->format == SDL_PIXELFORMAT_RGBA32 ||
+                    texture->format == SDL_PIXELFORMAT_BGRA32) {
                     f_shader = FRAG_SHADER_TEXTURE_RGBA;
                 } else {
                     f_shader = FRAG_SHADER_TEXTURE_RGB;
@@ -1021,11 +1143,19 @@ static void Draw(
             }
         } else {
             v_shader = VERT_SHADER_TRI_COLOR;
-            f_shader = FRAG_SHADER_COLOR;
+            if (HDR10_output) {
+                f_shader = FRAG_SHADER_COLOR_PQ;
+            } else {
+                f_shader = FRAG_SHADER_COLOR;
+            }
         }
     } else {
         v_shader = VERT_SHADER_LINEPOINT;
-        f_shader = FRAG_SHADER_COLOR;
+        if (HDR10_output) {
+            f_shader = FRAG_SHADER_COLOR_PQ;
+        } else {
+            f_shader = FRAG_SHADER_COLOR;
+        }
     }
 
     if (custom_frag_shader) {
@@ -1216,6 +1346,11 @@ static bool GPU_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
 {
     GPU_RenderData *data = (GPU_RenderData *)renderer->internal;
 
+    if (data->pixel_size_changed) {
+        GPU_UpdateForWindowSizeChange(renderer);
+        data->pixel_size_changed = false;
+    }
+
     if (!UploadVertices(data, vertices, vertsize)) {
         return false;
     }
@@ -1271,6 +1406,13 @@ static bool GPU_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
             color.r *= cmd->data.color.color_scale;
             color.g *= cmd->data.color.color_scale;
             color.b *= cmd->data.color.color_scale;
+
+            if (renderer->current_colorspace == SDL_COLORSPACE_HDR10) {
+                color.r = SDL_PQfromNits(color.r * SCRGB_NITS);
+                color.g = SDL_PQfromNits(color.g * SCRGB_NITS);
+                color.b = SDL_PQfromNits(color.b * SCRGB_NITS);
+            }
+
             data->state.color_attachment.clear_color = color;
             data->state.color_attachment.load_op = SDL_GPU_LOADOP_CLEAR;
             break;
@@ -1292,7 +1434,7 @@ static bool GPU_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
 
             if (count > 2) {
                 // joined lines cannot be grouped
-                Draw(data, cmd, count, offset, SDL_GPU_PRIMITIVETYPE_LINESTRIP);
+                Draw(renderer, data, cmd, count, offset, SDL_GPU_PRIMITIVETYPE_LINESTRIP);
             } else {
                 // let's group non joined lines
                 SDL_RenderCommand *finalcmd = cmd;
@@ -1321,7 +1463,7 @@ static bool GPU_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
                     }
                 }
 
-                Draw(data, cmd, count, offset, SDL_GPU_PRIMITIVETYPE_LINELIST);
+                Draw(renderer, data, cmd, count, offset, SDL_GPU_PRIMITIVETYPE_LINELIST);
                 cmd = finalcmd; // skip any copy commands we just combined in here.
             }
             break;
@@ -1373,7 +1515,7 @@ static bool GPU_RunCommandQueue(SDL_Renderer *renderer, SDL_RenderCommand *cmd, 
             } else {
                 prim = SDL_GPU_PRIMITIVETYPE_POINTLIST;
             }
-            Draw(data, cmd, count, offset, prim);
+            Draw(renderer, data, cmd, count, offset, prim);
 
             cmd = finalcmd; // skip any copy commands we just combined in here.
             break;
@@ -1429,7 +1571,6 @@ static SDL_Surface *GPU_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect 
     }
 
     SDL_Surface *surface = SDL_CreateSurfaceUninitialized(rect->w, rect->h, pixfmt);
-
     if (!surface) {
         return NULL;
     }
@@ -1440,8 +1581,8 @@ static SDL_Surface *GPU_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect 
     tbci.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
 
     SDL_GPUTransferBuffer *tbuf = SDL_CreateGPUTransferBuffer(data->device, &tbci);
-
     if (!tbuf) {
+        SDL_DestroySurface(surface);
         return NULL;
     }
 
@@ -1466,11 +1607,21 @@ static SDL_Surface *GPU_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect 
     SDL_EndGPUCopyPass(pass);
 
     SDL_GPUFence *fence = SDL_SubmitGPUCommandBufferAndAcquireFence(data->state.command_buffer);
+    data->state.command_buffer = SDL_AcquireGPUCommandBuffer(data->device);
+    if (!fence) {
+        SDL_ReleaseGPUTransferBuffer(data->device, tbuf);
+        SDL_DestroySurface(surface);
+        return NULL;
+    }
     SDL_WaitForGPUFences(data->device, true, &fence, 1);
     SDL_ReleaseGPUFence(data->device, fence);
-    data->state.command_buffer = SDL_AcquireGPUCommandBuffer(data->device);
 
     void *mapped_tbuf = SDL_MapGPUTransferBuffer(data->device, tbuf, false);
+    if (!mapped_tbuf) {
+        SDL_ReleaseGPUTransferBuffer(data->device, tbuf);
+        SDL_DestroySurface(surface);
+        return NULL;
+    }
 
     if ((size_t)surface->pitch == row_size) {
         SDL_memcpy(surface->pixels, mapped_tbuf, image_size);
@@ -1491,32 +1642,6 @@ static SDL_Surface *GPU_RenderReadPixels(SDL_Renderer *renderer, const SDL_Rect 
     return surface;
 }
 
-static bool CreateBackbuffer(GPU_RenderData *data, Uint32 w, Uint32 h, SDL_GPUTextureFormat fmt)
-{
-    SDL_GPUTextureCreateInfo tci;
-    SDL_zero(tci);
-    tci.width = w;
-    tci.height = h;
-    tci.format = fmt;
-    tci.layer_count_or_depth = 1;
-    tci.num_levels = 1;
-    tci.sample_count = SDL_GPU_SAMPLECOUNT_1;
-    tci.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
-
-    SDL_ReleaseGPUTexture(data->device, data->backbuffer.texture);
-
-    data->backbuffer.texture = SDL_CreateGPUTexture(data->device, &tci);
-    data->backbuffer.width = w;
-    data->backbuffer.height = h;
-    data->backbuffer.format = fmt;
-
-    if (!data->backbuffer.texture) {
-        return false;
-    }
-
-    return true;
-}
-
 static bool GPU_RenderPresent(SDL_Renderer *renderer)
 {
     GPU_RenderData *data = (GPU_RenderData *)renderer->internal;
@@ -1531,27 +1656,30 @@ static bool GPU_RenderPresent(SDL_Renderer *renderer)
         }
 
         if (swapchain != NULL) {
-            SDL_GPUBlitInfo blit_info;
-            SDL_zero(blit_info);
+            if (data->backbuffer.texture) {
+                SDL_GPUBlitInfo blit_info;
+                SDL_zero(blit_info);
 
-            blit_info.source.texture = data->backbuffer.texture;
-            blit_info.source.w = data->backbuffer.width;
-            blit_info.source.h = data->backbuffer.height;
-            blit_info.destination.texture = swapchain;
-            blit_info.destination.w = swapchain_texture_width;
-            blit_info.destination.h = swapchain_texture_height;
-            blit_info.load_op = SDL_GPU_LOADOP_DONT_CARE;
-            blit_info.filter = SDL_GPU_FILTER_LINEAR;
+                blit_info.source.texture = data->backbuffer.texture;
+                blit_info.source.w = data->backbuffer.width;
+                blit_info.source.h = data->backbuffer.height;
+                blit_info.destination.texture = swapchain;
+                blit_info.destination.w = swapchain_texture_width;
+                blit_info.destination.h = swapchain_texture_height;
+                blit_info.load_op = SDL_GPU_LOADOP_DONT_CARE;
+                blit_info.filter = SDL_GPU_FILTER_LINEAR;
 
-            SDL_BlitGPUTexture(data->state.command_buffer, &blit_info);
+                SDL_BlitGPUTexture(data->state.command_buffer, &blit_info);
+            }
 
             SDL_SubmitGPUCommandBuffer(data->state.command_buffer);
 
-            if (swapchain_texture_width != data->backbuffer.width || swapchain_texture_height != data->backbuffer.height) {
-                CreateBackbuffer(data, swapchain_texture_width, swapchain_texture_height, SDL_GetGPUSwapchainTextureFormat(data->device, renderer->window));
-
-                // Notify the application that it needs to redraw this frame
-                SDL_SendWindowEvent(renderer->window, SDL_EVENT_WINDOW_EXPOSED, 0, 0);
+            if (swapchain_texture_width != data->backbuffer.width ||
+                swapchain_texture_height != data->backbuffer.height) {
+                if (CreateBackbuffer(renderer, swapchain_texture_width, swapchain_texture_height)) {
+                    // Notify the application that it needs to redraw this frame
+                    SDL_SendWindowEvent(renderer->window, SDL_EVENT_WINDOW_EXPOSED, 0, 0);
+                }
             }
         } else {
             SDL_SubmitGPUCommandBuffer(data->state.command_buffer);
@@ -1657,10 +1785,10 @@ static bool ChoosePresentMode(SDL_GPUDevice *device, SDL_Window *window, const i
 
     switch (vsync) {
     case 0:
-        mode = SDL_GPU_PRESENTMODE_MAILBOX;
+        mode = SDL_GPU_PRESENTMODE_IMMEDIATE;
 
         if (!SDL_WindowSupportsGPUPresentMode(device, window, mode)) {
-            mode = SDL_GPU_PRESENTMODE_IMMEDIATE;
+            mode = SDL_GPU_PRESENTMODE_MAILBOX;
 
             if (!SDL_WindowSupportsGPUPresentMode(device, window, mode)) {
                 mode = SDL_GPU_PRESENTMODE_VSYNC;
@@ -1726,8 +1854,8 @@ static bool GPU_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL_P
     SDL_SetupRendererColorspace(renderer, create_props);
 
     if (renderer->output_colorspace != SDL_COLORSPACE_SRGB &&
-        renderer->output_colorspace != SDL_COLORSPACE_SRGB_LINEAR
-        /*&& renderer->output_colorspace != SDL_COLORSPACE_HDR10*/) {
+        renderer->output_colorspace != SDL_COLORSPACE_SRGB_LINEAR &&
+        renderer->output_colorspace != SDL_COLORSPACE_HDR10) {
         return SDL_SetError("Unsupported output colorspace");
     }
 
@@ -1736,6 +1864,7 @@ static bool GPU_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL_P
         return false;
     }
 
+    renderer->WindowEvent = GPU_WindowEvent;
     renderer->SupportsBlendMode = GPU_SupportsBlendMode;
     renderer->CreatePalette = GPU_CreatePalette;
     renderer->UpdatePalette = GPU_UpdatePalette;
@@ -1805,6 +1934,9 @@ static bool GPU_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL_P
         if (!SDL_HasProperty(create_props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_ANISOTROPY_BOOLEAN)) {
             SDL_SetBooleanProperty(create_props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_ANISOTROPY_BOOLEAN, false);
         }
+        if (!SDL_HasProperty(create_props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_VERTEX_STAGE_STORAGE_WRITE_BOOLEAN)) {
+            SDL_SetBooleanProperty(create_props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_VERTEX_STAGE_STORAGE_WRITE_BOOLEAN, false);
+        }
         // These properties allow using the renderer on more macOS devices.
         if (!SDL_HasProperty(create_props, SDL_PROP_GPU_DEVICE_CREATE_METAL_ALLOW_MACFAMILY1_BOOLEAN)) {
             SDL_SetBooleanProperty(create_props, SDL_PROP_GPU_DEVICE_CREATE_METAL_ALLOW_MACFAMILY1_BOOLEAN, false);
@@ -1853,14 +1985,20 @@ static bool GPU_CreateRenderer(SDL_Renderer *renderer, SDL_Window *window, SDL_P
         int vsync = (int)SDL_GetNumberProperty(create_props, SDL_PROP_RENDERER_CREATE_PRESENT_VSYNC_NUMBER, 0);
         ChoosePresentMode(data->device, window, vsync, &data->swapchain.present_mode);
 
-        SDL_SetGPUSwapchainParameters(data->device, window, data->swapchain.composition, data->swapchain.present_mode);
+        if (!SDL_WindowSupportsGPUSwapchainComposition(data->device, window, data->swapchain.composition)) {
+            return SDL_SetError("Unsupported output colorspace");
+        }
+
+        if (!SDL_SetGPUSwapchainParameters(data->device, window, data->swapchain.composition, data->swapchain.present_mode)) {
+            return false;
+        }
 
         SDL_SetGPUAllowedFramesInFlight(data->device, 1);
 
         int w, h;
         SDL_GetWindowSizeInPixels(window, &w, &h);
 
-        if (!CreateBackbuffer(data, w, h, SDL_GetGPUSwapchainTextureFormat(data->device, window))) {
+        if (!CreateBackbuffer(renderer, w, h)) {
             return false;
         }
     }

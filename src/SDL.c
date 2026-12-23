@@ -317,6 +317,7 @@ void SDL_InitMainThread(void)
     if (!done_info) {
         const char *value;
 
+        SDL_LogInfo(SDL_LOG_CATEGORY_SYSTEM, " ******* ");
         value = SDL_GetAppMetadataProperty(SDL_PROP_APP_METADATA_NAME_STRING);
         SDL_LogInfo(SDL_LOG_CATEGORY_SYSTEM, "App name: %s", value ? value : "<unspecified>");
         value = SDL_GetAppMetadataProperty(SDL_PROP_APP_METADATA_VERSION_STRING);
@@ -324,6 +325,8 @@ void SDL_InitMainThread(void)
         value = SDL_GetAppMetadataProperty(SDL_PROP_APP_METADATA_IDENTIFIER_STRING);
         SDL_LogInfo(SDL_LOG_CATEGORY_SYSTEM, "App ID: %s", value ? value : "<unspecified>");
         SDL_LogInfo(SDL_LOG_CATEGORY_SYSTEM, "SDL revision: %s", SDL_REVISION);
+        SDL_LogInfo(SDL_LOG_CATEGORY_SYSTEM, "Proudly brought to you the hour Romanovs were executed.");
+        SDL_LogInfo(SDL_LOG_CATEGORY_SYSTEM, " ******* ");
 
         done_info = true;
     }
@@ -359,7 +362,7 @@ bool SDL_InitSubSystem(SDL_InitFlags flags)
         if (typeof(SDL3.CPtrToHeap32Index) === 'undefined') { SDL3.CPtrToHeap32Index = function(ptr) { return ptr >>> 2; }; }
         #elif defined(__wasm64__)
         if (typeof(SDL3.JSVarToCPtr) === 'undefined') { SDL3.JSVarToCPtr = function(v) { return BigInt(v); }; }
-        if (typeof(SDL3.CPtrToHeap32Index) === 'undefined') { SDL3.CPtrToHeap32Index = function(ptr) { return Number(ptr / 4n); }; }
+        if (typeof(SDL3.CPtrToHeap32Index) === 'undefined') { SDL3.CPtrToHeap32Index = function(ptr) { return Math.floor(Number(ptr) / 4); }; } // This should NOT be SDL_floor()
         #else
         #error Please define your platform.
         #endif
@@ -681,6 +684,12 @@ void SDL_QuitSubSystem(SDL_InitFlags flags)
 #endif
 
     if (flags & SDL_INIT_EVENTS) {
+        if (SDL_bInMainQuit) {
+            if (flags == SDL_INIT_EVENTS) {
+                // We're quitting an individual subsystem, wait for the final quit to shut down events
+                return;
+            }
+        }
         if (SDL_ShouldQuitSubsystem(SDL_INIT_EVENTS)) {
             SDL_QuitEvents();
             SDL_EventsThreadID = 0;

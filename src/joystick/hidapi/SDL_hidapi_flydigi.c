@@ -19,6 +19,7 @@
   3. This notice may not be removed or altered from any source distribution.
 */
 #include "SDL_internal.h"
+#include <stdint.h>
 
 #ifdef SDL_JOYSTICK_HIDAPI
 
@@ -47,22 +48,13 @@ enum
     SDL_GAMEPAD_NUM_BASE_FLYDIGI_BUTTONS
 };
 
-/* Rate of IMU Sensor Packets over wireless dongle observed in testcontroller at 1000hz */
-#define SENSOR_INTERVAL_VADER4_PRO_DONGLE_RATE_HZ 1000
-#define SENSOR_INTERVAL_VADER4_PRO_DONGLE_NS    (SDL_NS_PER_SECOND / SENSOR_INTERVAL_VADER4_PRO_DONGLE_RATE_HZ)
-/* Rate of IMU Sensor Packets over wired connection observed in testcontroller at 500hz */
-#define SENSOR_INTERVAL_VADER4_PRO_WIRED_RATE_HZ  500
-#define SENSOR_INTERVAL_VADER4_PRO_WIRED_NS      (SDL_NS_PER_SECOND / SENSOR_INTERVAL_VADER4_PRO_WIRED_RATE_HZ)
-/* Rate of IMU Sensor Packets over wired connection observed in testcontroller at 500hz */
-#define SENSOR_INTERVAL_VADER5_PRO_RATE_HZ        500
-#define SENSOR_INTERVAL_VADER5_PRO_NS            (SDL_NS_PER_SECOND / SENSOR_INTERVAL_VADER5_PRO_RATE_HZ)
+enum
+{
+    SDL_GAMEPAD_NUM_SINGLE_PADDLE_BUTTONS = SDL_GAMEPAD_BUTTON_FLYDIGI_M2 + 1
+};
 
-/* Rate of IMU Sensor Packets over wireless dongle observed in testcontroller at 295hz */
-#define SENSOR_INTERVAL_APEX5_DONGLE_RATE_HZ     295
-#define SENSOR_INTERVAL_APEX5_DONGLE_NS         (SDL_NS_PER_SECOND / SENSOR_INTERVAL_APEX5_DONGLE_RATE_HZ)
-/* Rate of IMU Sensor Packets over wired connection observed in testcontroller at 970hz */
-#define SENSOR_INTERVAL_APEX5_WIRED_RATE_HZ      970
-#define SENSOR_INTERVAL_APEX5_WIRED_NS          (SDL_NS_PER_SECOND / SENSOR_INTERVAL_APEX5_WIRED_RATE_HZ)
+// The maximum number of reports read in a single update
+#define FLYDIGI_MAX_REPORTS_PER_UPDATE  64
 
 #define FLYDIGI_ACQUIRE_CONTROLLER_HEARTBEAT_TIME  1000 * 30
 
@@ -85,21 +77,37 @@ typedef struct
 {
     SDL_HIDAPI_Device *device;
     Uint8 deviceID;
-    bool available;
+    bool has_single_paddles;
     bool has_cz;
     bool has_lmrm;
     bool has_circle;
+    bool has_trigger_rumble;
     bool wireless;
     bool sensors_supported;
     bool sensors_enabled;
+    bool enable_checksum;
     Uint16 firmware_version;
-    Uint64 sensor_timestamp_ns; // Simulate onboard clock. Advance by known time step. Nanoseconds.
-    Uint64 sensor_timestamp_step_ns; // Based on observed rate of receipt of IMU sensor packets.
+    Uint64 sensor_timestamp_ns; // Simulate onboard clock, the input reports in each update are spread evenly since the last update
+    Uint64 sensor_timestamp_step_ns;
+    Uint64 last_update_ns;
+    // Convertion from raw values to meters per second squared.
     float accelScale;
-    float gyroScale;
+    // Convertion from raw values to radians per second.
+    // A negative value means that the gyro axis is inverted.
+    // X Y Z
+    // https://wiki.libsdl.org/SDL2/SDL_SensorType
+    float gyroScale[3];
     Uint64 next_heartbeat;
-    Uint64 last_packet;
+    Uint64 next_status_request;
+    Uint64 last_input;
+    Uint64 next_reacquire;
+    Uint8 low_frequency_rumble;
+    Uint8 high_frequency_rumble;
+    Uint8 left_trigger_rumble;
+    Uint8 right_trigger_rumble;
     Uint8 last_state[USB_PACKET_LENGTH];
+    Uint8 reports[FLYDIGI_MAX_REPORTS_PER_UPDATE][USB_PACKET_LENGTH];
+    int report_sizes[FLYDIGI_MAX_REPORTS_PER_UPDATE];
 } SDL_DriverFlydigi_Context;
 
 
@@ -135,7 +143,7 @@ static bool HIDAPI_DriverFlydigi_IsSupportedDevice(SDL_HIDAPI_Device *device, co
     return false;
 }
 
-static void HIDAPI_DriverFlydigi_UpdateDeviceIdentity(SDL_HIDAPI_Device *device)
+static Uint8 GetControllerType(SDL_HIDAPI_Device *device)
 {
     SDL_DriverFlydigi_Context *ctx = (SDL_DriverFlydigi_Context *)device->context;
 
@@ -172,12 +180,18 @@ static void HIDAPI_DriverFlydigi_UpdateDeviceIdentity(SDL_HIDAPI_Device *device)
     case 105:
         controller_type = SDL_FLYDIGI_VADER4_PRO;
         break;
+    case 95:
+        controller_type = SDL_FLYDIGI_DIREWOLF_3;
+        break;
     case 128:
     case 129:
         controller_type = SDL_FLYDIGI_APEX5;
         break;
     case 130:
         controller_type = SDL_FLYDIGI_VADER5_PRO;
+        break;
+    case 132:
+        controller_type = SDL_FLYDIGI_DIREWOLF_4;
         break;
     case 133:
     case 134:
@@ -209,17 +223,22 @@ static void HIDAPI_DriverFlydigi_UpdateDeviceIdentity(SDL_HIDAPI_Device *device)
                 controller_type = SDL_FLYDIGI_APEX4;
             } else if (SDL_strstr(device->name, "APEX5") != NULL) {
                 controller_type = SDL_FLYDIGI_APEX5;
-            } else if (SDL_strstr(device->name, "APEX6") != NULL) {
+            } else if (SDL_strstr(device->name, "APEX 6") != NULL) {
                 controller_type = SDL_FLYDIGI_APEX6;
             }
         }
         break;
     }
-    device->guid.data[15] = controller_type;
+    return controller_type;
+}
 
-    // This is the previous sensor default of 125hz.
-    // Override this in the switch statement below based on observed sensor packet rate.
-    ctx->sensor_timestamp_step_ns = SDL_NS_PER_SECOND / 125;
+static void HIDAPI_DriverFlydigi_UpdateDeviceIdentity(SDL_HIDAPI_Device *device)
+{
+    SDL_DriverFlydigi_Context *ctx = (SDL_DriverFlydigi_Context *)device->context;
+
+    Uint8 controller_type = GetControllerType(device);
+
+    device->guid.data[15] = controller_type;
 
     switch (controller_type) {
     case SDL_FLYDIGI_APEX2:
@@ -227,9 +246,21 @@ static void HIDAPI_DriverFlydigi_UpdateDeviceIdentity(SDL_HIDAPI_Device *device)
         break;
     case SDL_FLYDIGI_APEX3:
         HIDAPI_SetDeviceName(device, "Flydigi Apex 3");
+        // The sensor data is only sent over a wired connection
+        if (!ctx->wireless) {
+            ctx->sensors_supported = true;
+        }
+        ctx->accelScale = SDL_STANDARD_GRAVITY / 4096.0f;
+        ctx->gyroScale[0] = -DEG2RAD(12750.0f);
+        ctx->gyroScale[1] = -DEG2RAD(12750.0f);
+        ctx->gyroScale[2] = DEG2RAD(3500.0f);
         break;
     case SDL_FLYDIGI_APEX4:
-        // The Apex 4 controller has sensors, but they're only reported when gyro mouse is enabled
+        ctx->sensors_supported = true;
+        ctx->accelScale = SDL_STANDARD_GRAVITY / 800.0f;
+        ctx->gyroScale[0] = DEG2RAD(12750.0f);
+        ctx->gyroScale[1] = DEG2RAD(12750.0f);
+        ctx->gyroScale[2] = -DEG2RAD(3500.0f);
         HIDAPI_SetDeviceName(device, "Flydigi Apex 4");
         break;
     case SDL_FLYDIGI_APEX5:
@@ -237,25 +268,31 @@ static void HIDAPI_DriverFlydigi_UpdateDeviceIdentity(SDL_HIDAPI_Device *device)
         ctx->has_lmrm = true;
         ctx->sensors_supported = true;
         ctx->accelScale = SDL_STANDARD_GRAVITY / 4096.0f;
-        ctx->gyroScale = DEG2RAD(2000.0f);
-        ctx->sensor_timestamp_step_ns = ctx->wireless ? SENSOR_INTERVAL_APEX5_DONGLE_NS : SENSOR_INTERVAL_APEX5_WIRED_NS;
+        ctx->gyroScale[0] = DEG2RAD(2000.0f); // Scale is the same for all axis.
         break;
     case SDL_FLYDIGI_APEX6:
         HIDAPI_SetDeviceName(device, "Flydigi Apex 6");
+        ctx->enable_checksum = true;
         ctx->has_lmrm = true;
         ctx->sensors_supported = true;
         ctx->accelScale = SDL_STANDARD_GRAVITY / 4096.0f;
-        ctx->gyroScale = DEG2RAD(2000.0f);
-        ctx->sensor_timestamp_step_ns = ctx->wireless ? SENSOR_INTERVAL_APEX5_DONGLE_NS : SENSOR_INTERVAL_APEX5_WIRED_NS;
+        ctx->gyroScale[0] = DEG2RAD(2000.0f); // Scale is the same for all axis.
         break;
     case SDL_FLYDIGI_VADER2:
-        // The Vader 2 controller has sensors, but they're only reported when gyro mouse is enabled
         HIDAPI_SetDeviceName(device, "Flydigi Vader 2");
         ctx->has_cz = true;
         break;
     case SDL_FLYDIGI_VADER2_PRO:
         HIDAPI_SetDeviceName(device, "Flydigi Vader 2 Pro");
         ctx->has_cz = true;
+        // The sensor data is only sent over a wired connection
+        if (!ctx->wireless) {
+            ctx->sensors_supported = true;
+        }
+        ctx->accelScale = SDL_STANDARD_GRAVITY / 4096.0f;
+        ctx->gyroScale[0] = -DEG2RAD(12750.0f);
+        ctx->gyroScale[1] = -DEG2RAD(12750.0f);
+        ctx->gyroScale[2] = DEG2RAD(3500.0f);
         break;
     case SDL_FLYDIGI_VADER3:
         HIDAPI_SetDeviceName(device, "Flydigi Vader 3");
@@ -266,24 +303,51 @@ static void HIDAPI_DriverFlydigi_UpdateDeviceIdentity(SDL_HIDAPI_Device *device)
         ctx->has_cz = true;
         ctx->sensors_supported = true;
         ctx->accelScale = SDL_STANDARD_GRAVITY / 256.0f;
-        ctx->sensor_timestamp_step_ns = ctx->wireless ? SENSOR_INTERVAL_VADER4_PRO_DONGLE_NS : SENSOR_INTERVAL_VADER4_PRO_WIRED_NS;
+        ctx->gyroScale[0] = -DEG2RAD(72000.0f);
+        ctx->gyroScale[1] = -DEG2RAD(72000.0f);
+        ctx->gyroScale[2] = -DEG2RAD(1200.0f);
         break;
     case SDL_FLYDIGI_VADER4_PRO:
         HIDAPI_SetDeviceName(device, "Flydigi Vader 4 Pro");
         ctx->has_cz = true;
+        ctx->has_trigger_rumble = true;
         ctx->sensors_supported = true;
         ctx->accelScale = SDL_STANDARD_GRAVITY / 256.0f;
-        ctx->sensor_timestamp_step_ns = ctx->wireless ? SENSOR_INTERVAL_VADER4_PRO_DONGLE_NS : SENSOR_INTERVAL_VADER4_PRO_WIRED_NS;
+        ctx->gyroScale[0] = -DEG2RAD(72000.0f);
+        ctx->gyroScale[1] = -DEG2RAD(72000.0f);
+        ctx->gyroScale[2] = -DEG2RAD(1200.0f);
         break;
     case SDL_FLYDIGI_VADER5_PRO:
         HIDAPI_SetDeviceName(device, "Flydigi Vader 5 Pro");
+        // The Vader 5 Pro doesn't send the checksum over the dongle with firmware 7.1.5.4
+        if (ctx->firmware_version >= 0x7228) {
+            ctx->enable_checksum = true;
+        }
         ctx->has_cz = true;
         ctx->has_lmrm = true;
         ctx->has_circle = true;
+        ctx->has_trigger_rumble = true;
         ctx->sensors_supported = true;
         ctx->accelScale = SDL_STANDARD_GRAVITY / 4096.0f;
-        ctx->gyroScale = DEG2RAD(2000.0f);
-        ctx->sensor_timestamp_step_ns = SENSOR_INTERVAL_VADER5_PRO_NS;
+        ctx->gyroScale[0] = DEG2RAD(2000.0f); // Scale is the same for all axis.
+        break;
+    case SDL_FLYDIGI_DIREWOLF_3:
+        HIDAPI_SetDeviceName(device, "Flydigi Direwolf 3");
+        ctx->has_single_paddles = true;
+        ctx->sensors_supported = true;
+        ctx->accelScale = SDL_STANDARD_GRAVITY / 256.0f;
+        ctx->gyroScale[0] = -DEG2RAD(132000.0f);
+        ctx->gyroScale[1] = -DEG2RAD(130000.0f);
+        ctx->gyroScale[2] = -DEG2RAD(2000.0f);
+        break;
+    case SDL_FLYDIGI_DIREWOLF_4:
+        HIDAPI_SetDeviceName(device, "Flydigi Direwolf 4");
+        ctx->has_single_paddles = true;
+        ctx->sensors_supported = true;
+        ctx->accelScale = SDL_STANDARD_GRAVITY / 256.0f;
+        ctx->gyroScale[0] = -DEG2RAD(132000.0f);
+        ctx->gyroScale[1] = -DEG2RAD(130000.0f);
+        ctx->gyroScale[2] = -DEG2RAD(2000.0f);
         break;
     default:
         SDL_LogDebug(SDL_LOG_CATEGORY_INPUT, "Unknown FlyDigi controller with ID %d, name '%s'", ctx->deviceID, device->name);
@@ -293,31 +357,35 @@ static void HIDAPI_DriverFlydigi_UpdateDeviceIdentity(SDL_HIDAPI_Device *device)
 
 static void HIDAPI_DriverFlydigi_SetAvailable(SDL_HIDAPI_Device *device, bool available)
 {
-    SDL_DriverFlydigi_Context *ctx = (SDL_DriverFlydigi_Context *)device->context;
-
-    if (available == ctx->available) {
-        return;
-    }
-
     if (available) {
+        // Include this device in queries so the Xbox endpoint is hidden
+        device->unavailable = false;
+
         if (device->num_joysticks == 0) {
             HIDAPI_JoystickConnected(device, NULL);
         }
-    } else {
+    } else if (!device->unavailable) {
+        // Don't include this device in queries so the Xbox endpoint shows up
+        device->unavailable = true;
+
         if (device->num_joysticks > 0) {
             HIDAPI_JoystickDisconnected(device, device->joysticks[0]);
+        } else {
+            SDL_RequestJoystickDeviceUpdate(true);
         }
     }
-    ctx->available = available;
+}
+
+static bool HIDAPI_DriverFlydigi_UsesUnnumberedReports(SDL_HIDAPI_Device *device)
+{
+    // We know that at the very least the Vader 5 now uses unnumbered reports for commands instead of FLYDIGI_V2_CMD_REPORT_ID.
+    // If other Flydigi things prove to do the same, we can tweak this check to be more general.
+    return (device->vendor_id == USB_VENDOR_FLYDIGI_V2 && (device->product_id == USB_PRODUCT_FLYDIGI_V2_VADER || device->product_id == USB_PRODUCT_FLYDIGI_V2_APEX6));
 }
 
 static int HIDAPI_DriverFlydigi_WritePacket(SDL_HIDAPI_Device *device, const Uint8 *data, size_t size)
 {
-    // We know that at the very least the Vader 5 now uses unnumbered reports for commands instead of FLYDIGI_V2_CMD_REPORT_ID.
-    // If other Flydigi things prove to do the same, we can tweak this check to be more general.
-    bool bUsesUnnumberedReports = (device->vendor_id == USB_VENDOR_FLYDIGI_V2 && (device->product_id == USB_PRODUCT_FLYDIGI_V2_VADER || device->product_id == USB_PRODUCT_FLYDIGI_V2_APEX6));
-
-    if (bUsesUnnumberedReports && data[0] == FLYDIGI_V2_CMD_REPORT_ID) {
+    if (HIDAPI_DriverFlydigi_UsesUnnumberedReports(device) && data[0] == FLYDIGI_V2_CMD_REPORT_ID) {
         // Zero out the report byte.
         Uint8 output[USB_PACKET_LENGTH];
         SDL_memcpy(output, data, SDL_min(size, USB_PACKET_LENGTH));
@@ -364,7 +432,8 @@ static bool HIDAPI_DriverFlydigi_InitControllerV1(SDL_HIDAPI_Device *device)
                 HIDAPI_SetDeviceSerial(device, serial);
 
                 // The Vader 2 with firmware 6.0.4.9 doesn't report the connection state
-                if (ctx->firmware_version >= 0x6400) {
+                // The Direwolf 3 has its own firmware numbering (5.3.1.5) and does report it
+                if (ctx->firmware_version > 0x6049 || GetControllerType(device) >= SDL_FLYDIGI_DIREWOLF_3) {
                     switch (data[13]) {
                     case 0:
                         // Wireless connection
@@ -430,7 +499,7 @@ static bool SDL_HIDAPI_Flydigi_CheckNewArchitectureRequest(SDL_HIDAPI_Device *de
         FLYDIGI_V2_MAGIC1,
         FLYDIGI_V2_MAGIC2,
         FLYDIGI_V2_CHECK_ARCHITECTURE_COMMAND,
-        0,
+        2,
         0
     };
 
@@ -493,31 +562,6 @@ static void HIDAPI_DriverFlydigi_HandleInfoResponse(SDL_Joystick *joystick, SDL_
     SDL_SendJoystickPowerInfo(joystick, state, percent);
 }
 
-static bool SDL_HIDAPI_Flydigi_SendStatusRequest(SDL_HIDAPI_Device *device)
-{
-    const Uint8 cmd[] = {
-        FLYDIGI_V2_CMD_REPORT_ID,
-        FLYDIGI_V2_MAGIC1,
-        FLYDIGI_V2_MAGIC2,
-        FLYDIGI_V2_GET_STATUS_COMMAND
-    };
-
-    if (HIDAPI_DriverFlydigi_WritePacket(device, cmd, sizeof(cmd)) < 0) {
-        return SDL_SetError("Couldn't query controller status");
-    }
-    return true;
-}
-
-static void HIDAPI_DriverFlydigi_HandleStatusResponse(SDL_HIDAPI_Device *device, Uint8 *data, int size)
-{
-    if (data[9] == 1) {
-        HIDAPI_DriverFlydigi_SetAvailable(device, true);
-    } else {
-        // Click "Allow third-party apps to take over mappings" in the FlyDigi Space Station app
-        HIDAPI_DriverFlydigi_SetAvailable(device, false);
-    }
-}
-
 static bool SDL_HIDAPI_Flydigi_SendAcquireRequest(SDL_HIDAPI_Device *device, bool acquire)
 {
     const Uint8 cmd[32] = {
@@ -538,8 +582,33 @@ static bool SDL_HIDAPI_Flydigi_SendAcquireRequest(SDL_HIDAPI_Device *device, boo
 
 static void HIDAPI_DriverFlydigi_HandleAcquireResponse(SDL_HIDAPI_Device *device, Uint8 *data, int size)
 {
-    if (data[5] != 1 && data[6] == 0) {
-        // Controller acquiring failed or has been disabled
+    // This response might be from another application (e.g. the Space Station Service)
+    // so let's rely on the status response to determine whether the controller is available
+}
+
+static bool SDL_HIDAPI_Flydigi_SendStatusRequest(SDL_HIDAPI_Device *device)
+{
+    const Uint8 cmd[] = {
+        FLYDIGI_V2_CMD_REPORT_ID,
+        FLYDIGI_V2_MAGIC1,
+        FLYDIGI_V2_MAGIC2,
+        FLYDIGI_V2_GET_STATUS_COMMAND,
+        2,
+        0
+    };
+
+    if (HIDAPI_DriverFlydigi_WritePacket(device, cmd, sizeof(cmd)) < 0) {
+        return SDL_SetError("Couldn't query controller status");
+    }
+    return true;
+}
+
+static void HIDAPI_DriverFlydigi_HandleStatusResponse(SDL_HIDAPI_Device *device, Uint8 *data, int size)
+{
+    if (data[9] == 1) {
+        HIDAPI_DriverFlydigi_SetAvailable(device, true);
+    } else {
+        // Click "Allow third-party apps to take over mappings" in the FlyDigi Space Station app
         HIDAPI_DriverFlydigi_SetAvailable(device, false);
     }
 }
@@ -624,7 +693,10 @@ static bool HIDAPI_DriverFlydigi_InitControllerV2(SDL_HIDAPI_Device *device)
     HIDAPI_DriverFlydigi_UpdateDeviceIdentity(device);
 
     // See whether we can acquire the controller
-    SDL_HIDAPI_Flydigi_SendStatusRequest(device);
+    if (SDL_HIDAPI_Flydigi_SendStatusRequest(device) &&
+        GetReply(device, FLYDIGI_V2_GET_STATUS_COMMAND, data, sizeof(data))) {
+        HIDAPI_DriverFlydigi_HandleStatusResponse(device, data, sizeof(data));
+    }
 
     return true;
 }
@@ -636,6 +708,7 @@ static bool HIDAPI_DriverFlydigi_InitDevice(SDL_HIDAPI_Device *device)
         return false;
     }
     ctx->device = device;
+    ctx->last_update_ns = SDL_GetTicksNS();
 
     device->context = ctx;
 
@@ -646,15 +719,6 @@ static bool HIDAPI_DriverFlydigi_InitDevice(SDL_HIDAPI_Device *device)
     }
 }
 
-static int HIDAPI_DriverFlydigi_GetDevicePlayerIndex(SDL_HIDAPI_Device *device, SDL_JoystickID instance_id)
-{
-    return -1;
-}
-
-static void HIDAPI_DriverFlydigi_SetDevicePlayerIndex(SDL_HIDAPI_Device *device, SDL_JoystickID instance_id, int player_index)
-{
-}
-
 static bool HIDAPI_DriverFlydigi_OpenJoystick(SDL_HIDAPI_Device *device, SDL_Joystick *joystick)
 {
     SDL_DriverFlydigi_Context *ctx = (SDL_DriverFlydigi_Context *)device->context;
@@ -662,9 +726,20 @@ static bool HIDAPI_DriverFlydigi_OpenJoystick(SDL_HIDAPI_Device *device, SDL_Joy
     SDL_AssertJoysticksLocked();
 
     SDL_zeroa(ctx->last_state);
+    ctx->next_heartbeat = 0;
+    ctx->last_input = SDL_GetTicks();
+    ctx->next_reacquire = 0;
+    ctx->low_frequency_rumble = 0;
+    ctx->high_frequency_rumble = 0;
+    ctx->left_trigger_rumble = 0;
+    ctx->right_trigger_rumble = 0;
 
     // Initialize the joystick capabilities
-    joystick->nbuttons = SDL_GAMEPAD_NUM_BASE_FLYDIGI_BUTTONS;
+    if (ctx->has_single_paddles) {
+        joystick->nbuttons = SDL_GAMEPAD_NUM_SINGLE_PADDLE_BUTTONS;
+    } else {
+        joystick->nbuttons = SDL_GAMEPAD_NUM_BASE_FLYDIGI_BUTTONS;
+    }
     if (ctx->has_cz) {
         joystick->nbuttons += 2;
     }
@@ -682,53 +757,87 @@ static bool HIDAPI_DriverFlydigi_OpenJoystick(SDL_HIDAPI_Device *device, SDL_Joy
     }
 
     if (ctx->sensors_supported) {
-        const float flSensorRate = ctx->wireless ? (float)SENSOR_INTERVAL_VADER4_PRO_DONGLE_RATE_HZ : (float)SENSOR_INTERVAL_VADER4_PRO_WIRED_RATE_HZ;
-        SDL_PrivateJoystickAddSensor(joystick, SDL_SENSOR_GYRO, flSensorRate);
-        SDL_PrivateJoystickAddSensor(joystick, SDL_SENSOR_ACCEL, flSensorRate);
+        // The sensor rate varies dynamically, so report it as unknown
+        SDL_PrivateJoystickAddSensor(joystick, SDL_SENSOR_GYRO, 0.0f);
+        SDL_PrivateJoystickAddSensor(joystick, SDL_SENSOR_ACCEL, 0.0f);
+    }
+    return true;
+}
+
+static bool HIDAPI_DriverFlydigi_SendRumbleV1(SDL_DriverFlydigi_Context *ctx)
+{
+    SDL_HIDAPI_Device *device = ctx->device;
+    Uint8 rumble_packet[] = { FLYDIGI_V1_CMD_REPORT_ID, FLYDIGI_V1_HAPTIC_COMMAND, 0, 0, 0, 0 };
+    rumble_packet[2] = ctx->low_frequency_rumble;
+    rumble_packet[3] = ctx->high_frequency_rumble;
+    rumble_packet[4] = ctx->left_trigger_rumble;
+    rumble_packet[5] = ctx->right_trigger_rumble;
+
+    if (SDL_HIDAPI_SendRumble(device, rumble_packet, sizeof(rumble_packet)) != sizeof(rumble_packet)) {
+        return SDL_SetError("Couldn't send rumble packet");
+    }
+    return true;
+}
+
+static bool HIDAPI_DriverFlydigi_SendRumbleV2(SDL_DriverFlydigi_Context *ctx)
+{
+    SDL_HIDAPI_Device *device = ctx->device;
+    Uint8 rumble_packet[] = { FLYDIGI_V2_CMD_REPORT_ID, FLYDIGI_V2_MAGIC1, FLYDIGI_V2_MAGIC2, FLYDIGI_V2_HAPTIC_COMMAND, 6, 0, 0, 0, 0, 0 };
+    rumble_packet[5] = ctx->low_frequency_rumble;
+    rumble_packet[6] = ctx->high_frequency_rumble;
+    rumble_packet[7] = ctx->left_trigger_rumble;
+    rumble_packet[8] = ctx->right_trigger_rumble;
+    if (HIDAPI_DriverFlydigi_UsesUnnumberedReports(device)) {
+        rumble_packet[0] = 0;
+    }
+
+    if (SDL_HIDAPI_SendRumble(device, rumble_packet, sizeof(rumble_packet)) != sizeof(rumble_packet)) {
+        return SDL_SetError("Couldn't send rumble packet");
     }
     return true;
 }
 
 static bool HIDAPI_DriverFlydigi_RumbleJoystick(SDL_HIDAPI_Device *device, SDL_Joystick *joystick, Uint16 low_frequency_rumble, Uint16 high_frequency_rumble)
 {
+    SDL_DriverFlydigi_Context *ctx = (SDL_DriverFlydigi_Context *)device->context;
+
+    ctx->low_frequency_rumble = low_frequency_rumble >> 8;
+    ctx->high_frequency_rumble = high_frequency_rumble >> 8;
+
     if (device->vendor_id == USB_VENDOR_FLYDIGI_V1) {
-        Uint8 rumble_packet[] = { FLYDIGI_V1_CMD_REPORT_ID, FLYDIGI_V1_HAPTIC_COMMAND, 0x00, 0x00 };
-        rumble_packet[2] = low_frequency_rumble >> 8;
-        rumble_packet[3] = high_frequency_rumble >> 8;
-
-        if (SDL_HIDAPI_SendRumble(device, rumble_packet, sizeof(rumble_packet)) != sizeof(rumble_packet)) {
-            return SDL_SetError("Couldn't send rumble packet");
-        }
+        return HIDAPI_DriverFlydigi_SendRumbleV1(ctx);
     } else {
-        Uint8 rumble_packet[] = { FLYDIGI_V2_CMD_REPORT_ID, FLYDIGI_V2_MAGIC1, FLYDIGI_V2_MAGIC2, FLYDIGI_V2_HAPTIC_COMMAND, 6, 0, 0, 0, 0, 0 };
-        rumble_packet[5] = low_frequency_rumble >> 8;
-        rumble_packet[6] = high_frequency_rumble >> 8;
-
-        if (SDL_HIDAPI_SendRumble(device, rumble_packet, sizeof(rumble_packet)) != sizeof(rumble_packet)) {
-            return SDL_SetError("Couldn't send rumble packet");
-        }
+        return HIDAPI_DriverFlydigi_SendRumbleV2(ctx);
     }
-    return true;
 }
 
 static bool HIDAPI_DriverFlydigi_RumbleJoystickTriggers(SDL_HIDAPI_Device *device, SDL_Joystick *joystick, Uint16 left_rumble, Uint16 right_rumble)
 {
-    return SDL_Unsupported();
+    SDL_DriverFlydigi_Context *ctx = (SDL_DriverFlydigi_Context *)device->context;
+
+    if (!ctx->has_trigger_rumble) {
+        return SDL_Unsupported();
+    }
+
+    ctx->left_trigger_rumble = left_rumble >> 8;
+    ctx->right_trigger_rumble = right_rumble >> 8;
+
+    if (device->vendor_id == USB_VENDOR_FLYDIGI_V1) {
+        return HIDAPI_DriverFlydigi_SendRumbleV1(ctx);
+    } else {
+        return HIDAPI_DriverFlydigi_SendRumbleV2(ctx);
+    }
 }
 
 static Uint32 HIDAPI_DriverFlydigi_GetJoystickCapabilities(SDL_HIDAPI_Device *device, SDL_Joystick *joystick)
 {
-    return SDL_JOYSTICK_CAP_RUMBLE;
-}
+    SDL_DriverFlydigi_Context *ctx = (SDL_DriverFlydigi_Context *)device->context;
+    Uint32 caps = SDL_JOYSTICK_CAP_RUMBLE;
 
-static bool HIDAPI_DriverFlydigi_SetJoystickLED(SDL_HIDAPI_Device *device, SDL_Joystick *joystick, Uint8 red, Uint8 green, Uint8 blue)
-{
-    return SDL_Unsupported();
-}
-
-static bool HIDAPI_DriverFlydigi_SendJoystickEffect(SDL_HIDAPI_Device *device, SDL_Joystick *joystick, const void *data, int size)
-{
-    return SDL_Unsupported();
+    if (ctx->has_trigger_rumble) {
+        caps |= SDL_JOYSTICK_CAP_TRIGGER_RUMBLE;
+    }
+    return caps;
 }
 
 static bool HIDAPI_DriverFlydigi_SetJoystickSensorsEnabled(SDL_HIDAPI_Device *device, SDL_Joystick *joystick, bool enabled)
@@ -800,8 +909,10 @@ static void HIDAPI_DriverFlydigi_HandleStatePacketV1(SDL_Joystick *joystick, SDL
     if (ctx->last_state[7] != data[7]) {
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_FLYDIGI_M1, ((data[7] & 0x04) != 0));
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_FLYDIGI_M2, ((data[7] & 0x08) != 0));
-        SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_FLYDIGI_M3, ((data[7] & 0x10) != 0));
-        SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_FLYDIGI_M4, ((data[7] & 0x20) != 0));
+        if (!ctx->has_single_paddles) {
+            SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_FLYDIGI_M3, ((data[7] & 0x10) != 0));
+            SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_FLYDIGI_M4, ((data[7] & 0x20) != 0));
+        }
         if (ctx->has_cz) {
             SDL_SendJoystickButton(timestamp, joystick, extra_button_index++, ((data[7] & 0x01) != 0));
             SDL_SendJoystickButton(timestamp, joystick, extra_button_index++, ((data[7] & 0x02) != 0));
@@ -844,20 +955,14 @@ static void HIDAPI_DriverFlydigi_HandleStatePacketV1(SDL_Joystick *joystick, SDL
         Uint64 sensor_timestamp;
         float values[3];
 
-        // Advance the imu sensor time stamp based on the observed rate of receipt of packets in the testcontroller app.
-        // This varies between Product ID and connection type.
+        // Advance the imu sensor time stamp by the report interval for this update
         sensor_timestamp = ctx->sensor_timestamp_ns;
         ctx->sensor_timestamp_ns += ctx->sensor_timestamp_step_ns;
 
-        // Pitch and yaw scales may be receiving extra filtering for the sake of bespoke direct mouse output.
-        // As result, roll has a different scaling factor than pitch and yaw.
-        // These values were estimated using the testcontroller tool in lieux of hard data sheet references.
-        const float flPitchAndYawScale = DEG2RAD(72000.0f);
-        const float flRollScale = DEG2RAD(1200.0f);
-
-        values[0] = HIDAPI_RemapVal(-1.0f * LOAD16(data[26], data[27]), INT16_MIN, INT16_MAX, -flPitchAndYawScale, flPitchAndYawScale);
-        values[1] = HIDAPI_RemapVal(-1.0f * LOAD16(data[18], data[20]), INT16_MIN, INT16_MAX, -flPitchAndYawScale, flPitchAndYawScale);
-        values[2] = HIDAPI_RemapVal(-1.0f * LOAD16(data[29], data[30]), INT16_MIN, INT16_MAX, -flRollScale, flRollScale);
+        const float *flGyroScale = ctx->gyroScale;
+        values[0] = LOAD16(data[26], data[27]) * flGyroScale[0] / INT16_MAX; // Acceleration along pitch axis
+        values[1] = LOAD16(data[18], data[20]) * flGyroScale[1] / INT16_MAX;  // Acceleration along yaw axis
+        values[2] = LOAD16(data[29], data[30]) * flGyroScale[2] / INT16_MAX;  // Acceleration along roll axis
         SDL_SendJoystickSensor(timestamp, joystick, SDL_SENSOR_GYRO, sensor_timestamp, values, 3);
 
         const float flAccelScale = ctx->accelScale;
@@ -941,8 +1046,10 @@ static void HIDAPI_DriverFlydigi_HandleStatePacketV2(SDL_Joystick *joystick, SDL
     if (ctx->last_state[13] != data[13]) {
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_FLYDIGI_M1, ((data[13] & 0x04) != 0));
         SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_FLYDIGI_M2, ((data[13] & 0x08) != 0));
-        SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_FLYDIGI_M3, ((data[13] & 0x10) != 0));
-        SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_FLYDIGI_M4, ((data[13] & 0x20) != 0));
+        if (!ctx->has_single_paddles) {
+            SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_FLYDIGI_M3, ((data[13] & 0x10) != 0));
+            SDL_SendJoystickButton(timestamp, joystick, SDL_GAMEPAD_BUTTON_FLYDIGI_M4, ((data[13] & 0x20) != 0));
+        }
         if (ctx->has_cz) {
             SDL_SendJoystickButton(timestamp, joystick, extra_button_index++, ((data[13] & 0x01) != 0));
             SDL_SendJoystickButton(timestamp, joystick, extra_button_index++, ((data[13] & 0x02) != 0));
@@ -996,12 +1103,11 @@ static void HIDAPI_DriverFlydigi_HandleStatePacketV2(SDL_Joystick *joystick, SDL
         Uint64 sensor_timestamp;
         float values[3];
 
-        // Advance the imu sensor time stamp based on the observed rate of receipt of packets in the testcontroller app.
-        // This varies between Product ID and connection type.
+        // Advance the imu sensor time stamp by the report interval for this update
         sensor_timestamp = ctx->sensor_timestamp_ns;
         ctx->sensor_timestamp_ns += ctx->sensor_timestamp_step_ns;
 
-        const float flGyroScale = ctx->gyroScale;
+        const float flGyroScale = ctx->gyroScale[0];
         values[0] = HIDAPI_RemapVal((float)LOAD16(data[17], data[18]), INT16_MIN, INT16_MAX, -flGyroScale, flGyroScale);
         values[1] = HIDAPI_RemapVal((float)LOAD16(data[21], data[22]), INT16_MIN, INT16_MAX, -flGyroScale, flGyroScale);
         values[2] = HIDAPI_RemapVal(-(float)LOAD16(data[19], data[20]), INT16_MIN, INT16_MAX, -flGyroScale, flGyroScale);
@@ -1021,6 +1127,17 @@ static void HIDAPI_DriverFlydigi_HandleStatusUpdate(SDL_HIDAPI_Device *device, U
 {
     // The status changed, see if we can acquire the controller now
     SDL_HIDAPI_Flydigi_SendStatusRequest(device);
+}
+
+static bool VerifyChecksum(const Uint8 *data)
+{
+    Uint8 checksum = 0;
+
+    // Sum the command and payload, skipping the two magic bytes.
+    for (int i = 2; i < 31; ++i) {
+        checksum += data[i];
+    }
+    return (checksum == data[31]);
 }
 
 static void HIDAPI_DriverFlydigi_HandlePacketV2(SDL_Joystick *joystick, SDL_DriverFlydigi_Context *ctx, Uint8 *data, int size)
@@ -1051,6 +1168,10 @@ static void HIDAPI_DriverFlydigi_HandlePacketV2(SDL_Joystick *joystick, SDL_Driv
         HIDAPI_DriverFlydigi_HandleAcquireResponse(ctx->device, data, size);
         break;
     case FLYDIGI_V2_INPUT_REPORT:
+        // The shorter 31-byte reports don't include a checksum.
+        if (size >= 32 && ctx->enable_checksum && !VerifyChecksum(data)) {
+            return;
+        }
         if (joystick) {
             HIDAPI_DriverFlydigi_HandleStatePacketV2(joystick, ctx, data, size);
         }
@@ -1061,11 +1182,29 @@ static void HIDAPI_DriverFlydigi_HandlePacketV2(SDL_Joystick *joystick, SDL_Driv
     }
 }
 
+static bool HIDAPI_DriverFlydigi_IsInputReport(SDL_HIDAPI_Device *device, const Uint8 *data, int size)
+{
+    if (device->vendor_id == USB_VENDOR_FLYDIGI_V1) {
+        if (size >= 2 && data[0] == 0x04 && data[1] == 0xFE) {
+            return true;
+        }
+    } else {
+        if (size > 0 && data[0] != FLYDIGI_V2_MAGIC1) {
+            // Skip the report ID
+            ++data;
+            --size;
+        }
+        if (size >= 31 && data[0] == FLYDIGI_V2_MAGIC1 && data[1] == FLYDIGI_V2_MAGIC2 && data[2] == FLYDIGI_V2_INPUT_REPORT) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool HIDAPI_DriverFlydigi_UpdateDevice(SDL_HIDAPI_Device *device)
 {
     SDL_DriverFlydigi_Context *ctx = (SDL_DriverFlydigi_Context *)device->context;
     SDL_Joystick *joystick = NULL;
-    Uint8 data[USB_PACKET_LENGTH];
     int size = 0;
     Uint64 now = SDL_GetTicks();
 
@@ -1073,32 +1212,70 @@ static bool HIDAPI_DriverFlydigi_UpdateDevice(SDL_HIDAPI_Device *device)
         joystick = SDL_GetJoystickFromID(device->joysticks[0]);
     }
 
-    if (device->vendor_id == USB_VENDOR_FLYDIGI_V2 && joystick) {
-        if (!ctx->next_heartbeat || now >= ctx->next_heartbeat) {
-            SDL_HIDAPI_Flydigi_SendAcquireRequest(device, true);
-            SDL_HIDAPI_Flydigi_SendInfoRequest(device);
-            ctx->next_heartbeat = now + FLYDIGI_ACQUIRE_CONTROLLER_HEARTBEAT_TIME;
-        }
-    }
-
-    while ((size = SDL_hid_read_timeout(device->dev, data, sizeof(data), 0)) > 0) {
-#ifdef DEBUG_FLYDIGI_PROTOCOL
-        HIDAPI_DumpPacket("Flydigi packet: size = %d", data, size);
-#endif
-        ctx->last_packet = now;
-
-        if (device->vendor_id == USB_VENDOR_FLYDIGI_V1) {
-            HIDAPI_DriverFlydigi_HandlePacketV1(joystick, ctx, data, size);
-        } else {
-            HIDAPI_DriverFlydigi_HandlePacketV2(joystick, ctx, data, size);
-        }
-    }
-
     if (device->vendor_id == USB_VENDOR_FLYDIGI_V2) {
-        // If we haven't gotten a packet in a while, check to make sure we can still acquire it
-        const int INPUT_TIMEOUT_MS = 100;
-        if (now >= (ctx->last_packet + INPUT_TIMEOUT_MS)) {
-            ctx->next_heartbeat = now;
+        if (joystick) {
+            if (!ctx->next_heartbeat || now >= ctx->next_heartbeat) {
+                SDL_HIDAPI_Flydigi_SendAcquireRequest(device, true);
+                SDL_HIDAPI_Flydigi_SendInfoRequest(device);
+                SDL_HIDAPI_Flydigi_SendStatusRequest(device);
+                ctx->next_heartbeat = now + FLYDIGI_ACQUIRE_CONTROLLER_HEARTBEAT_TIME;
+            }
+        } else if (device->num_joysticks == 0 && !device->unavailable) {
+            // We don't know yet whether we can use the controller, and the status reply might have been lost
+            const int STATUS_RETRY_MS = 1000;
+            if (now >= ctx->next_status_request) {
+                SDL_HIDAPI_Flydigi_SendStatusRequest(device);
+                ctx->next_status_request = now + STATUS_RETRY_MS;
+            }
+        }
+    }
+
+    // The report rate varies with the controller, connection, firmware and controller state
+    // (e.g. rumble), so read all the available reports and spread the sensor timestamp evenly
+    // over the time since the last update.
+    int num_reports = 0;
+    int num_input_reports = 0;
+    while (num_reports < FLYDIGI_MAX_REPORTS_PER_UPDATE &&
+           (size = SDL_hid_read_timeout(device->dev, ctx->reports[num_reports], USB_PACKET_LENGTH, 0)) > 0) {
+        ctx->report_sizes[num_reports] = size;
+
+        if (HIDAPI_DriverFlydigi_IsInputReport(device, ctx->reports[num_reports], size)) {
+            ++num_input_reports;
+            ctx->last_input = now;
+        }
+        ++num_reports;
+    }
+
+    const Uint64 now_ns = SDL_GetTicksNS();
+    if (num_input_reports > 0) {
+        ctx->sensor_timestamp_step_ns = (now_ns - ctx->last_update_ns) / num_input_reports;
+        if (ctx->sensor_timestamp_step_ns == 0) {
+            ctx->sensor_timestamp_step_ns = 1;
+        }
+        ctx->sensor_timestamp_ns = ctx->last_update_ns + ctx->sensor_timestamp_step_ns;
+    }
+    ctx->last_update_ns = now_ns;
+
+    for (int i = 0; i < num_reports; ++i) {
+#ifdef DEBUG_FLYDIGI_PROTOCOL
+        HIDAPI_DumpPacket("Flydigi packet: size = %d", ctx->reports[i], ctx->report_sizes[i]);
+#endif
+        if (device->vendor_id == USB_VENDOR_FLYDIGI_V1) {
+            HIDAPI_DriverFlydigi_HandlePacketV1(joystick, ctx, ctx->reports[i], ctx->report_sizes[i]);
+        } else {
+            HIDAPI_DriverFlydigi_HandlePacketV2(joystick, ctx, ctx->reports[i], ctx->report_sizes[i]);
+        }
+    }
+
+    if (device->vendor_id == USB_VENDOR_FLYDIGI_V2 && joystick) {
+        // The Space Station service can stop input while third party apps are still allowed,
+        // and acquiring again doesn't restore it, so release and re-acquire the controller.
+        const int REACQUIRE_TIMEOUT_MS = 1000;
+        const int REACQUIRE_INTERVAL_MS = 2000;
+        if (now >= (ctx->last_input + REACQUIRE_TIMEOUT_MS) && now >= ctx->next_reacquire) {
+            SDL_HIDAPI_Flydigi_SendAcquireRequest(device, false);
+            SDL_HIDAPI_Flydigi_SendAcquireRequest(device, true);
+            ctx->next_reacquire = now + REACQUIRE_INTERVAL_MS;
         }
     }
 
@@ -1116,30 +1293,21 @@ static void HIDAPI_DriverFlydigi_CloseJoystick(SDL_HIDAPI_Device *device, SDL_Jo
     //SDL_HIDAPI_Flydigi_SendAcquireRequest(device, false);
 }
 
-static void HIDAPI_DriverFlydigi_FreeDevice(SDL_HIDAPI_Device *device)
-{
-}
-
 SDL_HIDAPI_DeviceDriver SDL_HIDAPI_DriverFlydigi = {
-    SDL_HINT_JOYSTICK_HIDAPI_FLYDIGI,
-    true,
-    HIDAPI_DriverFlydigi_RegisterHints,
-    HIDAPI_DriverFlydigi_UnregisterHints,
-    HIDAPI_DriverFlydigi_IsEnabled,
-    HIDAPI_DriverFlydigi_IsSupportedDevice,
-    HIDAPI_DriverFlydigi_InitDevice,
-    HIDAPI_DriverFlydigi_GetDevicePlayerIndex,
-    HIDAPI_DriverFlydigi_SetDevicePlayerIndex,
-    HIDAPI_DriverFlydigi_UpdateDevice,
-    HIDAPI_DriverFlydigi_OpenJoystick,
-    HIDAPI_DriverFlydigi_RumbleJoystick,
-    HIDAPI_DriverFlydigi_RumbleJoystickTriggers,
-    HIDAPI_DriverFlydigi_GetJoystickCapabilities,
-    HIDAPI_DriverFlydigi_SetJoystickLED,
-    HIDAPI_DriverFlydigi_SendJoystickEffect,
-    HIDAPI_DriverFlydigi_SetJoystickSensorsEnabled,
-    HIDAPI_DriverFlydigi_CloseJoystick,
-    HIDAPI_DriverFlydigi_FreeDevice,
+    .name = SDL_HINT_JOYSTICK_HIDAPI_FLYDIGI,
+    .enabled = true,
+    .RegisterHints = HIDAPI_DriverFlydigi_RegisterHints,
+    .UnregisterHints = HIDAPI_DriverFlydigi_UnregisterHints,
+    .IsEnabled = HIDAPI_DriverFlydigi_IsEnabled,
+    .IsSupportedDevice = HIDAPI_DriverFlydigi_IsSupportedDevice,
+    .InitDevice = HIDAPI_DriverFlydigi_InitDevice,
+    .UpdateDevice = HIDAPI_DriverFlydigi_UpdateDevice,
+    .OpenJoystick = HIDAPI_DriverFlydigi_OpenJoystick,
+    .RumbleJoystick = HIDAPI_DriverFlydigi_RumbleJoystick,
+    .RumbleJoystickTriggers = HIDAPI_DriverFlydigi_RumbleJoystickTriggers,
+    .GetJoystickCapabilities = HIDAPI_DriverFlydigi_GetJoystickCapabilities,
+    .SetJoystickSensorsEnabled = HIDAPI_DriverFlydigi_SetJoystickSensorsEnabled,
+    .CloseJoystick = HIDAPI_DriverFlydigi_CloseJoystick,
 };
 
 #endif // SDL_JOYSTICK_HIDAPI_FLYDIGI

@@ -84,7 +84,7 @@ bool Android_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Proper
     }
 
     if(Android_Window) {
-        SDL_Log("Creating offscreen window as Android does not support multiple visible windows");
+        SDL_LogInfo(SDL_LOG_CATEGORY_SYSTEM, "Creating offscreen window as Android does not support multiple visible windows");
         // We only store a single owner window, other ones are offscreen
         result = Android_CreateOffscreenWindow(_this, window, create_props);
         goto endfunction;
@@ -166,7 +166,21 @@ SDL_FullscreenResult Android_SetWindowFullscreen(SDL_VideoDevice *_this, SDL_Win
 
         // If the window is being destroyed don't change visible state
         if (!window->is_destroying) {
+            // Don't hold the activity mutex while changing the window style.
+            //
+            // SDLActivity.sendCommand() blocks for up to 500 ms, waiting for
+            // SDLSurface.surfaceChanged() so the new window size is available when
+            // we return. Changing the style makes the UI thread lay out the window,
+            // recalculating the insets, and calling onNativeInsetsChanged(), which
+            // locks the activity mutex, causing a deadlock until the timeout.
+            Android_UnlockActivityMutex();
             Android_JNI_SetWindowStyle(fullscreen);
+            Android_LockActivityMutex();
+
+            // Make sure the window didn't change while we were unlocked
+            if (window != Android_Window || window->is_destroying) {
+                goto endfunction;
+            }
         }
 
         /* Ensure our size matches reality after we've executed the window style change.
@@ -175,7 +189,7 @@ SDL_FullscreenResult Android_SetWindowFullscreen(SDL_VideoDevice *_this, SDL_Win
          * Samsung DeX or Chromebooks or other windowed Android environments, our window may
          * still not be the full display size.
          */
-        if (!SDL_IsDeXMode() && !SDL_IsChromebook()) {
+        if (!SDL_IsDeXMode() && !SDL_IsChromebook() && !SDL_IsGooglePlayOnPC()) {
             goto endfunction;
         }
 
@@ -232,7 +246,7 @@ void Android_ManageSurface(SDL_VideoDevice *_this, SDL_Window *window) {
     }
 #ifdef SDL_VIDEO_OPENGL_EGL
     if(!(window->flags & SDL_WINDOW_OPENGL)) {
-        SDL_Log("Sorry, we don't support managing EGL surfaces for non-OpenGL windows!");
+        SDL_LogError(SDL_LOG_CATEGORY_ERROR, "Sorry, we don't support managing EGL surfaces for non-OpenGL windows!");
         return;
     }
     SDL_WindowData *data = window->internal;
@@ -251,17 +265,17 @@ void Android_ManageSurface(SDL_VideoDevice *_this, SDL_Window *window) {
             data->egl_surface = SDL_EGL_CreateOffscreenSurface(_this, Android_SurfaceWidth, Android_SurfaceHeight);
             if(!data->egl_surface) {
                 // There's nothing we can do if even offscreen surface has failed
-                SDL_Log("Unable to create an offscreen EGL surface: %s", SDL_GetError());
+                SDL_LogError(SDL_LOG_CATEGORY_ERROR, "Unable to create an offscreen EGL surface: %s", SDL_GetError());
                 return;
             }
-            SDL_Log("Window %s is now offscreen!", window->title);
+            SDL_LogInfo(SDL_LOG_CATEGORY_SYSTEM, "Window %s is now offscreen!", window->title);
             break;
         case SDL_ANDROID_WINDOW_PLATFORM:
             // For platform surface we need to fetch an ANativeWindow
             // The method below will block this thread till the ANativeWindow arrives
             data->native_window = Android_JNI_GetNativeWindow();
             if(!data->native_window) {
-                SDL_Log("Unable to fetch ANativeWindow, switching to offscreen");
+                SDL_LogError(SDL_LOG_CATEGORY_ERROR, "Unable to fetch ANativeWindow, switching to offscreen");
                 SDL_SetAtomicInt(&data->surface_mode, SDL_ANDROID_WINDOW_OFFSCREEN);
                 goto create_surface;
             }
@@ -269,11 +283,11 @@ void Android_ManageSurface(SDL_VideoDevice *_this, SDL_Window *window) {
             data->egl_surface = SDL_EGL_CreateSurface(_this, window, data->native_window);
             if(!data->egl_surface) {
                 // Read the comment above
-                SDL_Log("Unable to create a platform EGL surface: %s. Switching to offscreen", SDL_GetError());
+                SDL_LogError(SDL_LOG_CATEGORY_ERROR, "Unable to create a platform EGL surface: %s. Switching to offscreen", SDL_GetError());
                 SDL_SetAtomicInt(&data->surface_mode, SDL_ANDROID_WINDOW_OFFSCREEN);
                 goto create_surface;
             }
-            SDL_Log("Window %s is now being rendered on-screen! Contact developers if it isn't for whatever reasons", window->title);
+            SDL_LogInfo(SDL_LOG_CATEGORY_SYSTEM, "Window %s is now being rendered on-screen! Contact developers if it isn't for whatever reasons", window->title);
     }
     SDL_EGL_MakeCurrent(_this, data->egl_surface, SDL_GL_GetCurrentContext());
 #endif

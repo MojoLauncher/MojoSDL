@@ -50,6 +50,8 @@ static bool xinput2_gesture_supported;
  * this extension */
 static int xinput2_opcode;
 
+static int xinput2_error_base;
+
 static Atom xinput2_rel_x_atom;
 static Atom xinput2_rel_y_atom;
 static Atom xinput2_abs_x_atom;
@@ -71,6 +73,8 @@ typedef struct
 
 typedef struct
 {
+    bool last_x_valid;
+    bool last_y_valid;
     int scroll_info_count;
     SDL_XInput2ScrollInfo *scroll_info;
 } SDL_XInput2ScrollableDevice;
@@ -97,6 +101,17 @@ typedef struct SDL_XInput2DeviceInfo
 } SDL_XInput2DeviceInfo;
 
 static SDL_XInput2DeviceInfo *xinput2_device_info;
+
+static int BadDeviceErrorHandler(Display *d, XErrorEvent *e)
+{
+    // Ignore XI_BadDevice in cases where it's not fatal.
+    if (e->error_code != xinput2_error_base + XI_BadDevice) {
+        char err_msg[128];
+        X11_XGetErrorText(d, e->error_code, err_msg, sizeof(err_msg));
+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "X failed request: %hhu (%s), major opcode: %hhu", e->error_code, err_msg, e->request_code);
+    }
+    return 0;
+}
 
 static void parse_relative_valuators(SDL_XInput2RelativeDevice *rel_dev, const XIRawEvent *rawev)
 {
@@ -191,6 +206,32 @@ static void xinput2_parse_scrollable_valuators(SDL_XInput2ScrollableDevice *scro
 
                     SDL_Mouse *mouse = SDL_GetMouse();
                     SDL_SendMouseWheel(xev->time, mouse->focus, (SDL_MouseID)xev->sourceid, (float)-x, (float)y, SDL_MOUSEWHEEL_NORMAL);
+
+                    // A stop, or "lift-off" event is triggered by all active axes going to 0.
+                    bool send_stop = false;
+                    if (info->scroll_type == XIScrollTypeVertical) {
+                        if (y != 0.0) {
+                            scroll_dev->last_y_valid = true;
+                        } else {
+                            scroll_dev->last_y_valid = false;
+                            if (!scroll_dev->last_x_valid) {
+                                send_stop = true;
+                            }
+                        }
+                    } else if (info->scroll_type == XIScrollTypeHorizontal) {
+                        if (x != 0.0) {
+                            scroll_dev->last_x_valid = true;
+                        } else {
+                            scroll_dev->last_x_valid = false;
+                            if (!scroll_dev->last_y_valid) {
+                                send_stop = true;
+                            }
+                        }
+                    }
+
+                    if (send_stop) {
+                        SDL_SendMouseWheelStop(xev->time, mouse->focus, (SDL_MouseID)xev->sourceid, SDL_MOUSEWHEEL_NORMAL);
+                    }
                 }
                 info->prev_value = current_val;
                 info->prev_value_valid = true;
@@ -232,7 +273,7 @@ bool X11_InitXinput2(SDL_VideoDevice *_this)
     int version = 0;
     XIEventMask eventmask;
     unsigned char mask[5] = { 0, 0, 0, 0, 0 };
-    int event, err;
+    int event;
 
     /* XInput2 is required for relative mouse mode, so you probably want to leave this enabled */
     if (!SDL_GetHintBoolean("SDL_VIDEO_X11_XINPUT2", true)) {
@@ -249,7 +290,7 @@ bool X11_InitXinput2(SDL_VideoDevice *_this)
      * FIXME:event and err are not needed but if not passed X11_XQueryExtension returns SegmentationFault
      */
     if (!SDL_X11_HAVE_XINPUT2 ||
-        !X11_XQueryExtension(data->display, "XInputExtension", &xinput2_opcode, &event, &err)) {
+        !X11_XQueryExtension(data->display, "XInputExtension", &xinput2_opcode, &event, &xinput2_error_base)) {
         return false; // X server does not have XInput at all
     }
 
@@ -344,6 +385,15 @@ void X11_QuitXinput2(SDL_VideoDevice *_this)
     SDL_free(xinput2_pointer_button_map);
     xinput2_pointer_button_map = NULL;
     xinput2_pointer_button_map_size = 0;
+#endif
+}
+
+XErrorHandler X11_Xinput2SetBadDeviceHandler(void)
+{
+#ifdef SDL_VIDEO_DRIVER_X11_XINPUT2
+    return X11_XSetErrorHandler(BadDeviceErrorHandler);
+#else
+    return X11_XSetErrorHandler(NULL);
 #endif
 }
 
@@ -520,8 +570,14 @@ static SDL_XInput2DeviceInfo *xinput2_get_device_info(SDL_VideoData *videodata, 
         return NULL;
     }
 
+    /* If a device was added and removed before it was queried, an XI_BadDevice error
+     * will be raised. It's non-fatal, so just ignore it.
+     */
+    XErrorHandler prev_handler = X11_Xinput2SetBadDeviceHandler();
+
     int i;
     XIDeviceInfo *xidevinfo = X11_XIQueryDevice(videodata->display, device_id, &i);
+    X11_XSetErrorHandler(prev_handler);
     if (!xidevinfo) {
         SDL_free(devinfo);
         return NULL;
